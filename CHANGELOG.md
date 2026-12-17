@@ -11,21 +11,27 @@ published measurements were taken on.
 
 ## 0.5.0 - 2026-12-17
 
-Every measurement this release adds under `docs/results` was taken on
-llama.cpp release `v0.4.1` (commit `b29c606e28a01b1bc8c1351026a0fa6e616bf6c4`),
-with `gemma4-layer-range.patch` applied for the snapshot worker, and the Unsloth
-Gemma 4 UD-Q4_K_XL GGUFs (`gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf`,
-`gemma-4-E4B-it-UD-Q4_K_XL.gguf`, and the E2B file of the same quantization)
-on one RTX 5090, unless the page says otherwise. The macOS arm64 bundle builds
-the same llama.cpp revision; no measurement on Apple Silicon is published yet.
+The measurements this release adds under `docs/results` were taken with the
+Unsloth Gemma 4 instruction-tuned UD-Q4_K_XL GGUFs
+(`unsloth/gemma-4-*-GGUF`): 26B-A4B (`gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf`),
+E4B (`gemma-4-E4B-it-UD-Q4_K_XL.gguf`), E2B (the `full-v1` qualification) and
+12B (the Tetris model-size comparison). Every page that names a llama.cpp
+revision names release `v0.4.1` (commit
+`b29c606e28a01b1bc8c1351026a0fa6e616bf6c4`), with `gemma4-layer-range.patch`
+applied for the snapshot worker. `context-harness.md`,
+`tetris-information-correction.md` and `two-stage-micro-deliberation.md` record
+no revision; the last records only its worker's `runtime_sha256` and names no
+GPU. Every other page ran on one 32 GiB RTX 5090. The macOS
+arm64 bundle builds `v0.4.1` too; no measurement on Apple Silicon is published
+yet.
 
 ### Added
 
 - A prebuilt worker for Apple Silicon (ADR 0013). Releases publish
   `unridden-worker-<version>-macos-arm64-metal.tar.gz` beside the Linux
   bundles, listed in `SHA256SUMS` and covered by the build-provenance
-  attestation. It runs on the Metal GPU with Accelerate for BLAS, embeds its
-  shaders, and needs macOS 14.0 or newer and nothing outside the bundle.
+  attestation. It runs on the Metal GPU under `serve --gpu` (without the flag
+  it stays on the CPU) with Accelerate for BLAS, embeds its shaders, and needs macOS 14.0 or newer and nothing outside the bundle.
   `unridden-api worker fetch` picks it on an arm64 Mac and refuses Intel
   Macs, Rosetta, and older macOS before downloading. The snapshot worker
   stays Linux-only. Fetch now publishes a bundle with one rename that never
@@ -35,11 +41,12 @@ the same llama.cpp revision; no measurement on Apple Silicon is published yet.
   experimental). It sits in front of a `/v2` snapshot service, loads no model,
   and serves `/health`, `/v1/models`, `/v1/contexts`, `/v1/contexts/{id}` and
   `/v1/decisions`. By default it captures a context snapshot for each client
-  (keyed by a cookie) and reuses it while the state is unchanged, so a caller
+  (keyed by a cookie) and reuses it while the state and backend are unchanged
+  and the context has not expired (`--automatic-ttl`, default 600 s), so a caller
   sends state and questions and never manages snapshots; `--snapshot-policy
   manual` leaves capture and release to the caller. It never proxies the raw
-  snapshot, Rider or state-evaluation routes. Measured overhead was about
-  3.4 ms for one question and 4.3 ms for thirteen
+  snapshot, Rider or state-evaluation routes. On a warm context it added
+  about 3.4 ms for one question and 4.3 ms for thirteen
   ([results](https://github.com/potto007/unridden/blob/v0.5.0/docs/results/context-harness.md),
   [caller guide](https://github.com/potto007/unridden/blob/v0.5.0/docs/context-harness.md),
   [deployment](https://github.com/potto007/unridden/blob/v0.5.0/docs/gateway-deployment.md)).
@@ -60,7 +67,7 @@ the same llama.cpp revision; no measurement on Apple Silicon is published yet.
   temperature-scaled probabilities, confidence, margin and entropy, the
   bucket and temperature used, and the table's validation status) and
   `gate` (`accept_primary`, `run_permutation_probe` or `escalate`, with the
-  reason). `?probe=true` re-asks borderline Choice and Score questions with
+  reason). `?diagnostics=true&probe=true` re-asks borderline Choice and Score questions with
   their options reversed and reports the realigned result under
   `gate.probe`; the probe's tokens join `usage.input_tokens` and
   `output_tokens` stays 0. `confidence` itself is unchanged
@@ -84,11 +91,14 @@ the same llama.cpp revision; no measurement on Apple Silicon is published yet.
 - An optional block-18 readout through a Tuned Lens on `split18-30-v1`.
   `serve --snapshot-tuned-lens artifact.json` loads a `tuned-lens-v1`
   artifact, refused unless its held-out release gates passed and its
-  `model_sha256` matches. With it loaded, `/v2` accepts
+  `model_sha256` matches. With it loaded, `/v2/decisions` accepts
   `readout.completed_blocks: 18`: a confident question is answered at block 18,
   and any other continues from the H18 rows already computed into blocks
-  18-29 without recomputing the lower blocks. `usage.readout_source` names
-  which path answered each question. `scripts/unridden/train_tuned_lens.py`
+  18-29 without recomputing the lower blocks. A branch that saves a result
+  snapshot always takes the block-30 path. The artifact covers the first N
+  option labels it was fitted on; ask a question with more options at the final
+  block. `snapshot_usage.readout_source` names which path answered each
+  question. `scripts/unridden/train_tuned_lens.py`
   fits an artifact. No artifact ships with this release, and without one a
   block-18 readout is still refused.
 
@@ -99,8 +109,10 @@ the same llama.cpp revision; no measurement on Apple Silicon is published yet.
   (`scripts/unridden/benchmark_micro_deliberation.py`), not a served route
   ([results](https://github.com/potto007/unridden/blob/v0.5.0/docs/results/two-stage-micro-deliberation.md)).
 
-- A Tetris demo, `scripts/unridden/play_tetris.py`: Unridden picks every
-  placement through `/v2` Choice questions, with heuristic and random
+- A Tetris demo, `scripts/unridden/play_tetris.py`: Unridden picks each
+  placement that has more than one candidate through Choice questions, by
+  default over the gateway (`--api gateway`; `v2` and `v1` call the native
+  routes), with heuristic and random
   baselines, a `--trace` JSONL log, and `tetris_replay.html` to step through a
   recorded game. NES scoring, a next-piece preview, a `strategy` agent that
   plays for high scores (`--rules` enforces the strategy in code), and a
