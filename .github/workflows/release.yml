@@ -280,15 +280,22 @@ jobs:
         with:
           subject-path: dist/*.tar.gz
 
-      # A pushed tag has no release yet; create one from the changelog section
-      # for that version so the assets have somewhere to land. An existing
-      # release (a dispatch rerun, or one made by hand) is left as it is.
+      # The tag may have moved or gone since this run started, so this step and
+      # the upload act only while it still names the commit the bundles came
+      # from. A pushed tag has no release yet; create one from the changelog
+      # section for that version so the assets have somewhere to land. An
+      # existing release (a dispatch rerun, or one made by hand) is left as it is.
       - name: Ensure the release exists
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           tag="${{ steps.version.outputs.tag }}"
+          live="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/${tag}" --jq .sha)"
+          if [ "${live}" != "${GITHUB_SHA}" ]; then
+            echo "::error::${tag} now names ${live}, not ${GITHUB_SHA}"
+            exit 1
+          fi
           if gh release view "$tag" >/dev/null 2>&1; then
             exit 0
           fi
@@ -305,18 +312,18 @@ jobs:
             gh release create "$tag" --verify-tag --title "unridden ${version}" --notes-file notes.md
           fi
 
-      # The tag may have moved or gone since this run started; publish only
-      # while it still names the commit these bundles were built from.
       - name: Upload to the release
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
-          live="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/${{ steps.version.outputs.tag }}" --jq .sha)"
+          tag="${{ steps.version.outputs.tag }}"
+          live="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/${tag}" --jq .sha)"
           if [ "${live}" != "${GITHUB_SHA}" ]; then
-            echo "::error::${{ steps.version.outputs.tag }} now names ${live}, not ${GITHUB_SHA}"
+            echo "::error::${tag} now names ${live}, not ${GITHUB_SHA}"
             exit 1
           fi
-          gh release upload "${{ steps.version.outputs.tag }}" \
+          gh release upload "${tag}" \
             dist/*.tar.gz dist/SHA256SUMS --clobber
 
   docker:
