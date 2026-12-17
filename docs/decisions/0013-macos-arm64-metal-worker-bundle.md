@@ -77,9 +77,9 @@ bundles and laid out the same way.
   name. Only then does it publish the bundle with one rename that never
   replaces anything at the output (`renameat2` with `RENAME_NOREPLACE` on
   Linux, `renamex_np` with `RENAME_EXCL` on macOS), so the output is either
-  absent or a complete, checked bundle. On a filesystem without either, it
-  claims the output with `mkdir` and renames onto that empty directory,
-  which fails rather than replace it if anything was put inside.
+  absent or a complete, checked bundle. A filesystem without either, such
+  as some network mounts, is refused with a message to fetch to a local
+  disk, rather than published by a check and a rename that could race.
 - **Snapshot worker stays Linux-only.** It links the layer-range patched
   runtime and was only ever qualified on CUDA
   ([ADR 0006](0006-split-execution-for-state-snapshots.md)). Asking for a

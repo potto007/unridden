@@ -14,7 +14,6 @@ What this replaces is the compiler, not the verification.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import ctypes
 import errno
 import hashlib
@@ -274,10 +273,8 @@ def _rename_noreplace(source: Path, target: Path) -> None:
 
     `renameat2(RENAME_NOREPLACE)` on Linux and `renamex_np(RENAME_EXCL)` on
     macOS make the existence check and the rename one kernel operation, so
-    the target is either absent and then complete, or left as it was. Where
-    neither is available, `mkdir` claims the target and the rename replaces
-    only that empty directory this call just made; a rename that finds it no
-    longer empty fails rather than replace it.
+    the target is either absent and then complete, or left as it was. A
+    filesystem or platform without either is refused rather than raced.
     """
     old, new = os.fsencode(source), os.fsencode(target)
     if b"\0" in old or b"\0" in new:
@@ -291,15 +288,13 @@ def _rename_noreplace(source: Path, target: Path) -> None:
     if result == 0:
         return
     code = errno.ENOSYS if result is None else ctypes.get_errno()
-    if code not in NOT_SUPPORTED:
-        raise OSError(code, os.strerror(code), str(target))
-    target.mkdir()
-    try:
-        source.rename(target)
-    except OSError:
-        with contextlib.suppress(OSError):
-            target.rmdir()
-        raise
+    if code in NOT_SUPPORTED:
+        raise FetchError(
+            f"{target.parent} cannot take a rename that refuses to replace "
+            "(renameat2 or renamex_np), so the install could not be made safely; "
+            "fetch with --output on a local disk and move the directory"
+        )
+    raise OSError(code, os.strerror(code), str(target))
 
 
 def install(archive: Path, output: Path, *, name: str, kind: str, flavor: str) -> None:

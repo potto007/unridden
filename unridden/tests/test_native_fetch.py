@@ -594,11 +594,7 @@ def test_the_metal_bundle_needs_its_deployment_target(
         assert supported_platform("macos-arm64") == "macos-arm64"
 
 
-@pytest.mark.parametrize("platform_name", [sys.platform, "plan9"])
-def test_publishing_never_replaces_what_is_at_the_output(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform_name: str
-) -> None:
-    monkeypatch.setattr(sys, "platform", platform_name)
+def test_publishing_never_replaces_what_is_at_the_output(tmp_path: Path) -> None:
     staged = tmp_path / "staged"
     staged.mkdir()
     (staged / "build.json").write_text("ours")
@@ -618,27 +614,18 @@ def test_publishing_never_replaces_what_is_at_the_output(
     assert not staged.exists()
 
 
-def test_the_fallback_never_replaces_a_directory_filled_after_its_claim(
+def test_without_a_no_replace_rename_nothing_is_published(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(sys, "platform", "plan9")
     staged = tmp_path / "staged"
     staged.mkdir()
-    (staged / "build.json").write_text("ours")
-    target = tmp_path / "api-worker"
-    real_rename = Path.rename
 
-    def someone_writes_first(self: Path, destination: Path) -> Path:
-        (target / "theirs.txt").write_text("keep me")
-        return real_rename(self, destination)
+    with pytest.raises(FetchError, match="local disk"):
+        fetch_module._rename_noreplace(staged, tmp_path / "api-worker")
 
-    monkeypatch.setattr(Path, "rename", someone_writes_first)
-
-    with pytest.raises(OSError):
-        fetch_module._rename_noreplace(staged, target)
-
-    assert (target / "theirs.txt").read_text() == "keep me"
-    assert (staged / "build.json").read_text() == "ours"
+    assert staged.is_dir()
+    assert not (tmp_path / "api-worker").exists()
 
 
 def test_a_nul_in_the_output_is_refused_before_libc_sees_it(tmp_path: Path) -> None:
