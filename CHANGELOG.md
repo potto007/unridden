@@ -40,9 +40,9 @@ the same llama.cpp revision; no measurement on Apple Silicon is published yet.
   manual` leaves capture and release to the caller. It never proxies the raw
   snapshot, Rider or state-evaluation routes. Measured overhead was about
   3.4 ms for one question and 4.3 ms for thirteen
-  ([results](docs/results/context-harness.md),
-  [caller guide](docs/context-harness.md),
-  [deployment](docs/gateway-deployment.md)).
+  ([results](https://github.com/potto007/unridden/blob/v0.5.0/docs/results/context-harness.md),
+  [caller guide](https://github.com/potto007/unridden/blob/v0.5.0/docs/context-harness.md),
+  [deployment](https://github.com/potto007/unridden/blob/v0.5.0/docs/gateway-deployment.md)).
 
 - Uncertainty diagnostics. Each `?diagnostics=true` entry now reports
   `logit_margin`, `probability_margin` and `normalized_entropy` beside the raw
@@ -79,7 +79,7 @@ the same llama.cpp revision; no measurement on Apple Silicon is published yet.
   bit as before, and `full-v1` or a worker that does not advertise
   `steering_mode` refuses it with `capability_unavailable`.
   `scripts/unridden/steer_guardrail.py` drives it
-  ([smoke test](docs/results/h18-steering-smoke.md)).
+  ([smoke test](https://github.com/potto007/unridden/blob/v0.5.0/docs/results/h18-steering-smoke.md)).
 
 - An optional block-18 readout through a Tuned Lens on `split18-30-v1`.
   `serve --snapshot-tuned-lens artifact.json` loads a `tuned-lens-v1`
@@ -97,7 +97,7 @@ the same llama.cpp revision; no measurement on Apple Silicon is published yet.
   and a second pass only for the questions that check flags, or a short Rider
   scratchpad before the decision. A client-side library and benchmark
   (`scripts/unridden/benchmark_micro_deliberation.py`), not a served route
-  ([results](docs/results/two-stage-micro-deliberation.md)).
+  ([results](https://github.com/potto007/unridden/blob/v0.5.0/docs/results/two-stage-micro-deliberation.md)).
 
 - A Tetris demo, `scripts/unridden/play_tetris.py`: Unridden picks every
   placement through `/v2` Choice questions, with heuristic and random
@@ -124,14 +124,14 @@ the same llama.cpp revision; no measurement on Apple Silicon is published yet.
   `validate_api_v2.py` reads the block counts from `/v2/models`, and
   `qualify_snapshots.py` takes `--profile full-v1`; E2B and E4B pass its
   release gates with bit-exact restores
-  ([results](docs/results/full-depth-snapshots.md)).
+  ([results](https://github.com/potto007/unridden/blob/v0.5.0/docs/results/full-depth-snapshots.md)).
 
 ### Fixed
 
 - The Tetris demo's real-time mode gave the controller information too early:
   the board before the previous piece locked, and the next piece before it
   entered the preview. A decision now starts only once everything it reads is
-  visible ([correction](docs/results/tetris-information-correction.md)).
+  visible ([correction](https://github.com/potto007/unridden/blob/v0.5.0/docs/results/tetris-information-correction.md)).
 - Failures now reach the server log. `serve` sends the `unridden` loggers to
   stderr (`--log-level`, default info), which the systemd units append to the
   llama.cpp log; worker failure lines (`REQUEST_FAILED`, `PREFLIGHT_FAILED`,
