@@ -11,6 +11,14 @@ published measurements were taken on.
 
 ## Unreleased
 
+Every measurement this release adds under `docs/results` was taken on
+llama.cpp release `v0.4.1` (commit `b29c606e28a01b1bc8c1351026a0fa6e616bf6c4`),
+with `gemma4-layer-range.patch` applied for the snapshot worker, and the Unsloth
+Gemma 4 UD-Q4_K_XL GGUFs (`gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf`,
+`gemma-4-E4B-it-UD-Q4_K_XL.gguf`, and the E2B file of the same quantization)
+on one RTX 5090, unless the page says otherwise. The macOS arm64 bundle builds
+the same llama.cpp revision; no measurement on Apple Silicon is published yet.
+
 ### Added
 
 - A prebuilt worker for Apple Silicon (ADR 0013). Releases publish
@@ -22,6 +30,27 @@ published measurements were taken on.
   Macs, Rosetta, and older macOS before downloading. The snapshot worker
   stays Linux-only. Fetch now publishes a bundle with one rename that never
   replaces the output, and refuses a filesystem that cannot do that.
+
+- An application gateway, `python -m unridden.harness` (ADR 0010,
+  experimental). It sits in front of a `/v2` snapshot service, loads no model,
+  and serves `/health`, `/v1/models`, `/v1/contexts`, `/v1/contexts/{id}` and
+  `/v1/decisions`. By default it captures a context snapshot for each client
+  (keyed by a cookie) and reuses it while the state is unchanged, so a caller
+  sends state and questions and never manages snapshots; `--snapshot-policy
+  manual` leaves capture and release to the caller. It never proxies the raw
+  snapshot, Rider or state-evaluation routes. Measured overhead was about
+  3.4 ms for one question and 4.3 ms for thirteen
+  ([results](docs/results/context-harness.md),
+  [caller guide](docs/context-harness.md),
+  [deployment](docs/gateway-deployment.md)).
+
+- Uncertainty diagnostics. Each `?diagnostics=true` entry now reports
+  `logit_margin`, `probability_margin` and `normalized_entropy` beside the raw
+  label logits. `unridden.api.gate` fits per-bucket temperatures, scores
+  calibration with leave-one-suite-out cross-fitting, and decides when to
+  re-ask a question with its options permuted or escalate it;
+  `scripts/unridden/evaluate_escalation_gate.py` evaluates that gate on
+  recorded suite runs.
 
 - Calibrated confidence and the escalation gate on the wire (ADR 0012).
   `unridden-api serve --calibration-table table.json` loads a per-bucket
@@ -41,6 +70,34 @@ published measurements were taken on.
   capabilities. `--gate-config` overrides the thresholds.
   `scripts/unridden/fit_calibration_table.py` fits a table from one model's
   `observations.jsonl`.
+
+- H18 steering on the split profile (ADR 0011). `/v2/decisions` and
+  `/v2/state-evaluations` take an optional `steering` (`alpha`, `scope` of
+  `all` or `last`, and an f32 direction as wide as the model) that adds
+  `alpha * v` to the branch's block-18 residual rows before the upper blocks
+  run. The parent snapshot is never changed, unsteered requests answer bit for
+  bit as before, and `full-v1` or a worker that does not advertise
+  `steering_mode` refuses it with `capability_unavailable`.
+  `scripts/unridden/steer_guardrail.py` drives it
+  ([smoke test](docs/results/h18-steering-smoke.md)).
+
+- An optional block-18 readout through a Tuned Lens on `split18-30-v1`.
+  `serve --snapshot-tuned-lens artifact.json` loads a `tuned-lens-v1`
+  artifact, refused unless its held-out release gates passed and its
+  `model_sha256` matches. With it loaded, `/v2` accepts
+  `readout.completed_blocks: 18`: a confident question is answered at block 18,
+  and any other continues from the H18 rows already computed into blocks
+  18-29 without recomputing the lower blocks. `usage.readout_source` names
+  which path answered each question. `scripts/unridden/train_tuned_lens.py`
+  fits an artifact. No artifact ships with this release, and without one a
+  block-18 readout is still refused.
+
+- Two-stage deliberation over snapshots, `unridden.api.snapshots.deliberation`:
+  a first zero-token pass with auxiliary probe questions, a consistency check,
+  and a second pass only for the questions that check flags, or a short Rider
+  scratchpad before the decision. A client-side library and benchmark
+  (`scripts/unridden/benchmark_micro_deliberation.py`), not a served route
+  ([results](docs/results/two-stage-micro-deliberation.md)).
 
 - A Tetris demo, `scripts/unridden/play_tetris.py`: Unridden picks every
   placement through `/v2` Choice questions, with heuristic and random
@@ -71,6 +128,10 @@ published measurements were taken on.
 
 ### Fixed
 
+- The Tetris demo's real-time mode gave the controller information too early:
+  the board before the previous piece locked, and the next piece before it
+  entered the preview. A decision now starts only once everything it reads is
+  visible ([correction](docs/results/tetris-information-correction.md)).
 - Failures now reach the server log. `serve` sends the `unridden` loggers to
   stderr (`--log-level`, default info), which the systemd units append to the
   llama.cpp log; worker failure lines (`REQUEST_FAILED`, `PREFLIGHT_FAILED`,
