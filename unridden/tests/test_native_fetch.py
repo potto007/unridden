@@ -57,8 +57,8 @@ def _release(tmp_path: Path, *, corrupt: bool = False) -> Path:
     # The Linux manifests are in the pre-macOS shape, naming no platform or
     # backend, which is what every Linux release so far has published.
     described: dict[str, dict[str, Any]] = {
-        "cuda13": {"cuda": True},
-        "cuda12": {"cuda": True},
+        "cuda13": {"cuda": True, "runtime_sha256": {"libcudart.so.13": "0" * 64}},
+        "cuda12": {"cuda": True, "runtime_sha256": {"libcudart.so.12": "0" * 64}},
         "cpu": {},
         "metal": {"platform": "macos-arm64", "backend": "metal", "cuda": False},
     }
@@ -313,6 +313,7 @@ def test_a_snapshot_bundle_is_fetched_by_kind(
                 "executable": str(SNAPSHOT_WORKER_RELATIVE),
                 "runtime_dir": str(RUNTIME_RELATIVE),
                 "cuda": True,
+                "runtime_sha256": {"libcudart.so.13": "0" * 64},
             }
         )
     )
@@ -459,6 +460,11 @@ def test_the_published_platforms_pass_through() -> None:
         ("metal", {}, "platform 'linux-x64', not 'macos-arm64'"),
         ("metal", {"platform": "macos-arm64"}, "backend 'cpu', not 'metal'"),
         ("cuda13", {}, "backend 'cpu', not 'cuda'"),
+        (
+            "cuda12",
+            {"cuda": True, "runtime_sha256": {"libcudart.so.13": "0" * 64}},
+            "does not carry libcudart.so.12",
+        ),
         ("cpu", {"executable": str(SNAPSHOT_WORKER_RELATIVE)}, "executable"),
     ],
 )
@@ -508,17 +514,24 @@ def test_a_bundle_that_is_not_what_its_name_says_is_not_installed(
     assert list(output.parent.iterdir()) == []
 
 
+@pytest.mark.parametrize("contents", [True, False])
 def test_a_directory_that_appears_during_the_fetch_is_left_alone(
-    tmp_path: Path, offline_release: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    offline_release: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    contents: bool,
 ) -> None:
     output = tmp_path / "build" / "api-worker"
+    real_check = fetch_module.check_bundle
 
-    def someone_else(archive: Path, repository: str, *, required: bool) -> bool:
-        output.mkdir(parents=True)
-        (output / "theirs.txt").write_text("keep me")
-        return False
+    def someone_else(manifest: dict[str, Any], **kwargs: Any) -> None:
+        real_check(manifest, **kwargs)
+        output.mkdir()
+        if contents:
+            (output / "theirs.txt").write_text("keep me")
 
-    monkeypatch.setattr(fetch_module, "verify_attestation", someone_else)
+    monkeypatch.setattr(fetch_module, "check_bundle", someone_else)
+    _no_gh(monkeypatch)
 
     with pytest.raises(FetchError, match="output exists"):
         fetch(
@@ -529,8 +542,27 @@ def test_a_directory_that_appears_during_the_fetch_is_left_alone(
             require_attestation=False,
         )
 
-    assert (output / "theirs.txt").read_text() == "keep me"
+    assert [path.name for path in output.iterdir()] == (
+        ["theirs.txt"] if contents else []
+    )
     assert sorted(path.name for path in output.parent.iterdir()) == ["api-worker"]
+
+
+def test_an_output_name_at_the_filename_limit_still_installs(
+    tmp_path: Path, offline_release: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_gh(monkeypatch)
+    output = tmp_path / ("w" * 255)
+
+    fetch(
+        output=output,
+        flavor="cpu",
+        requested_version=VERSION,
+        repository="potto007/unridden",
+        require_attestation=False,
+    )
+
+    assert (output / WORKER_RELATIVE).is_file()
 
 
 @pytest.mark.parametrize(

@@ -72,9 +72,10 @@ bundles and laid out the same way.
   downloading anything, and refuses a flavor built for another platform. The
   manifest gains `platform`, `backend` and `macos_deployment_target`; a
   manifest without them reads as the Linux build it was. Fetch unpacks into
-  a private directory beside the output, refuses a bundle whose manifest
-  names another platform, backend or executable than its asset name, and
-  only then moves it into place.
+  a private directory beside the output and refuses a bundle whose manifest
+  names another platform, backend, executable or CUDA major than its asset
+  name. Only then does it claim the output with `mkdir`, which never
+  replaces anything, and move the bundle in.
 - **Snapshot worker stays Linux-only.** It links the layer-range patched
   runtime and was only ever qualified on CUDA
   ([ADR 0006](0006-split-execution-for-state-snapshots.md)). Asking for a

@@ -14,6 +14,7 @@ What this replaces is the compiler, not the verification.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import logging
@@ -243,27 +244,45 @@ def check_bundle(
             raise FetchError(
                 f"{name} holds a bundle with {field} {found[field]!r}, not {value!r}"
             )
+    if flavor.startswith("cuda"):
+        cudart = f"libcudart.so.{flavor.removeprefix('cuda')}"
+        libraries = manifest.get("runtime_sha256")
+        if not isinstance(libraries, dict) or not any(
+            library == cudart or library.startswith(f"{cudart}.")
+            for library in libraries
+        ):
+            raise FetchError(f"{name} does not carry {cudart}")
 
 
 def install(archive: Path, output: Path, *, name: str, kind: str, flavor: str) -> None:
     """Unpack beside `output`, check it, then move it into place.
 
-    The bundle is staged in a private sibling directory, so a failure removes
-    only what this call created and never a directory that appeared at
-    `output` in the meantime.
+    The bundle is staged in a private sibling directory. `output` is claimed
+    with `mkdir`, which fails rather than replace anything another process
+    put there, and only then are the staged members moved into it. A failure
+    removes what this call created and nothing else.
     """
     output.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=f".{output.name}-", dir=output.parent))
+    staging = Path(tempfile.mkdtemp(prefix=".unridden-fetch-", dir=output.parent))
     try:
         staged = unpack(archive, staging / "bundle")
         check_bundle(
             read_manifest(staged / MANIFEST_NAME), name=name, kind=kind, flavor=flavor
         )
-        if output.exists():
-            raise FetchError("output exists; choose a new directory")
         try:
-            staged.rename(output)
+            output.mkdir()
+        except FileExistsError as error:
+            raise FetchError("output exists; choose a new directory") from error
+        moved: list[Path] = []
+        try:
+            for member in sorted(path.name for path in staged.iterdir()):
+                (staged / member).rename(output / member)
+                moved.append(output / member)
         except OSError as error:
+            for path in moved:
+                path.rename(staged / path.name)
+            with contextlib.suppress(OSError):
+                output.rmdir()
             raise FetchError(
                 f"could not move the bundle to {output}: {error}"
             ) from error
