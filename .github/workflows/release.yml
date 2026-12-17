@@ -1,8 +1,9 @@
 name: Release
 
 # Publishes the prebuilt worker bundles a `worker fetch` installs, so a casual
-# user never compiles llama.cpp. A `v*` tag builds them; workflow_dispatch runs
-# the same matrix against an existing tag for testing.
+# user never compiles llama.cpp. A `v*` tag builds them; workflow_dispatch reruns
+# them for an existing tag, dispatched on that tag
+# (`gh workflow run release.yml --ref <tag> -f tag=<tag>`).
 #
 # The jobs below need, between them:
 #   permissions: contents: write, id-token: write, attestations: write
@@ -24,8 +25,8 @@ permissions:
   contents: read
 
 env:
-  # A dispatch runs on whatever branch it was started from, so every job checks
-  # out the tag itself: the bundles are built from the commit they publish to.
+  # Every job builds and attests the run's own commit, so a dispatch must run on
+  # the tag it publishes to; the resolve steps refuse any other ref.
   RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
   # The architecture set the published CUDA bundles cover: Ampere (80, 86),
   # Ada (89), Hopper (90) and Blackwell (120). Broader than a local build, so
@@ -89,8 +90,6 @@ jobs:
             git build-essential cmake ca-certificates curl
 
       - uses: actions/checkout@v5
-        with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       # checkout runs as the host user and in-container steps run as root, so
       # git refuses to touch a repository it does not own.
@@ -111,6 +110,10 @@ jobs:
           tag="${RELEASE_TAG}"
           if ! [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]]; then
             echo "::error::not a release tag: ${tag}"
+            exit 1
+          fi
+          if [ "${GITHUB_REF}" != "refs/tags/${tag}" ]; then
+            echo "::error::run on the tag: gh workflow run release.yml --ref ${tag} -f tag=${tag}"
             exit 1
           fi
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
@@ -179,8 +182,6 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v5
-        with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - uses: astral-sh/setup-uv@v10.2.0
         with:
@@ -196,6 +197,10 @@ jobs:
           tag="${RELEASE_TAG}"
           if ! [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]]; then
             echo "::error::not a release tag: ${tag}"
+            exit 1
+          fi
+          if [ "${GITHUB_REF}" != "refs/tags/${tag}" ]; then
+            echo "::error::run on the tag: gh workflow run release.yml --ref ${tag} -f tag=${tag}"
             exit 1
           fi
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
@@ -226,8 +231,6 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@v5
-        with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - uses: actions/download-artifact@v8
         with:
@@ -258,7 +261,12 @@ jobs:
       - name: Resolve tag
         id: version
         shell: bash
-        run: echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+        run: |
+          if [ "${GITHUB_REF}" != "refs/tags/${RELEASE_TAG}" ]; then
+            echo "::error::run on the tag: gh workflow run release.yml --ref ${RELEASE_TAG} -f tag=${RELEASE_TAG}"
+            exit 1
+          fi
+          echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
 
       # One file, in the format `sha256sum -c` reads, listing every asset. This
       # is what `worker fetch` checks a download against.
@@ -315,8 +323,6 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v5
-        with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - uses: actions/download-artifact@v8
         with:
@@ -330,6 +336,10 @@ jobs:
           tag="${RELEASE_TAG}"
           if ! [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]]; then
             echo "::error::not a release tag: ${tag}"
+            exit 1
+          fi
+          if [ "${GITHUB_REF}" != "refs/tags/${tag}" ]; then
+            echo "::error::run on the tag: gh workflow run release.yml --ref ${tag} -f tag=${tag}"
             exit 1
           fi
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
