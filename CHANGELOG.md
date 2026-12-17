@@ -9,7 +9,7 @@ worker protocol can change between minor versions without a deprecation
 period. Each release records which llama.cpp revision and which model file its
 published measurements were taken on.
 
-## Unreleased
+## 0.5.0 - 2026-12-17
 
 Every measurement this release adds under `docs/results` was taken on
 llama.cpp release `v0.4.1` (commit `b29c606e28a01b1bc8c1351026a0fa6e616bf6c4`),
