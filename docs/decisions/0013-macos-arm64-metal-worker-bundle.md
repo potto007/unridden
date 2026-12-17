@@ -74,8 +74,10 @@ bundles and laid out the same way.
   manifest without them reads as the Linux build it was. Fetch unpacks into
   a private directory beside the output and refuses a bundle whose manifest
   names another platform, backend, executable or CUDA major than its asset
-  name. Only then does it claim the output with `mkdir`, which never
-  replaces anything, and move the bundle in.
+  name. Only then does it publish the bundle with one rename that never
+  replaces anything at the output (`renameat2` with `RENAME_NOREPLACE` on
+  Linux, `renamex_np` with `RENAME_EXCL` on macOS), so the output is either
+  absent or a complete, checked bundle.
 - **Snapshot worker stays Linux-only.** It links the layer-range patched
   runtime and was only ever qualified on CUDA
   ([ADR 0006](0006-split-execution-for-state-snapshots.md)). Asking for a

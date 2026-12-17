@@ -11,6 +11,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -463,7 +464,18 @@ def test_the_published_platforms_pass_through() -> None:
         (
             "cuda12",
             {"cuda": True, "runtime_sha256": {"libcudart.so.13": "0" * 64}},
-            "does not carry libcudart.so.12",
+            "carries major 13",
+        ),
+        (
+            "cuda12",
+            {
+                "cuda": True,
+                "runtime_sha256": {
+                    "libcudart.so.12": "0" * 64,
+                    "libcudart.so.13": "1" * 64,
+                },
+            },
+            "carries major 12, 13",
         ),
         ("cpu", {"executable": str(SNAPSHOT_WORKER_RELATIVE)}, "executable"),
     ],
@@ -580,3 +592,27 @@ def test_the_metal_bundle_needs_its_deployment_target(
             supported_platform("macos-arm64")
     else:
         assert supported_platform("macos-arm64") == "macos-arm64"
+
+
+@pytest.mark.parametrize("platform_name", [sys.platform, "plan9"])
+def test_publishing_never_replaces_what_is_at_the_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform_name: str
+) -> None:
+    monkeypatch.setattr(sys, "platform", platform_name)
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    (staged / "build.json").write_text("ours")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    marker = empty.stat().st_ino
+
+    with pytest.raises(FileExistsError):
+        fetch_module._rename_noreplace(staged, empty)
+
+    assert empty.stat().st_ino == marker
+    assert list(empty.iterdir()) == []
+    assert (staged / "build.json").read_text() == "ours"
+
+    fetch_module._rename_noreplace(staged, tmp_path / "fresh")
+    assert (tmp_path / "fresh" / "build.json").read_text() == "ours"
+    assert not staged.exists()

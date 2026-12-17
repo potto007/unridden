@@ -14,10 +14,12 @@ What this replaces is the compiler, not the verification.
 from __future__ import annotations
 
 import argparse
-import contextlib
+import ctypes
+import errno
 import hashlib
 import json
 import logging
+import os
 import platform
 import re
 import shutil
@@ -245,22 +247,59 @@ def check_bundle(
                 f"{name} holds a bundle with {field} {found[field]!r}, not {value!r}"
             )
     if flavor.startswith("cuda"):
-        cudart = f"libcudart.so.{flavor.removeprefix('cuda')}"
+        wanted = flavor.removeprefix("cuda")
         libraries = manifest.get("runtime_sha256")
-        if not isinstance(libraries, dict) or not any(
-            library == cudart or library.startswith(f"{cudart}.")
-            for library in libraries
-        ):
-            raise FetchError(f"{name} does not carry {cudart}")
+        majors = {
+            library.removeprefix("libcudart.so.").split(".")[0]
+            for library in (libraries if isinstance(libraries, dict) else {})
+            if library.startswith("libcudart.so.")
+        }
+        if majors != {wanted}:
+            found_majors = ", ".join(sorted(majors)) or "none"
+            raise FetchError(
+                f"{name} must carry libcudart.so.{wanted} and no other CUDA "
+                f"runtime; it carries major {found_majors}"
+            )
+
+
+AT_FDCWD = -100
+RENAME_NOREPLACE = 1
+RENAME_EXCL = 0x4
+NOT_SUPPORTED = {errno.EINVAL, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}
+
+
+def _rename_noreplace(source: Path, target: Path) -> None:
+    """Rename `source` to `target` in one step that never replaces `target`.
+
+    `renameat2(RENAME_NOREPLACE)` on Linux and `renamex_np(RENAME_EXCL)` on
+    macOS make the existence check and the rename one kernel operation, so
+    the target is either absent and then complete, or left as it was. Where
+    neither is available the check and the rename are separate calls.
+    """
+    libc = ctypes.CDLL(None, use_errno=True)
+    old, new = os.fsencode(source), os.fsencode(target)
+    result: int | None = None
+    if sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+        result = libc.renamex_np(old, new, RENAME_EXCL)
+    elif sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+        result = libc.renameat2(AT_FDCWD, old, AT_FDCWD, new, RENAME_NOREPLACE)
+    if result == 0:
+        return
+    code = errno.ENOSYS if result is None else ctypes.get_errno()
+    if code not in NOT_SUPPORTED:
+        raise OSError(code, os.strerror(code), str(target))
+    if target.exists():
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(target))
+    source.rename(target)
 
 
 def install(archive: Path, output: Path, *, name: str, kind: str, flavor: str) -> None:
     """Unpack beside `output`, check it, then move it into place.
 
-    The bundle is staged in a private sibling directory. `output` is claimed
-    with `mkdir`, which fails rather than replace anything another process
-    put there, and only then are the staged members moved into it. A failure
-    removes what this call created and nothing else.
+    The bundle is staged in a private sibling directory and published with
+    one rename that refuses to replace anything at `output`, so `output` is
+    either absent or a complete, checked bundle. A failure removes only the
+    staging directory.
     """
     output.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".unridden-fetch-", dir=output.parent))
@@ -270,19 +309,10 @@ def install(archive: Path, output: Path, *, name: str, kind: str, flavor: str) -
             read_manifest(staged / MANIFEST_NAME), name=name, kind=kind, flavor=flavor
         )
         try:
-            output.mkdir()
+            _rename_noreplace(staged, output)
         except FileExistsError as error:
             raise FetchError("output exists; choose a new directory") from error
-        moved: list[Path] = []
-        try:
-            for member in sorted(path.name for path in staged.iterdir()):
-                (staged / member).rename(output / member)
-                moved.append(output / member)
         except OSError as error:
-            for path in moved:
-                path.rename(staged / path.name)
-            with contextlib.suppress(OSError):
-                output.rmdir()
             raise FetchError(
                 f"could not move the bundle to {output}: {error}"
             ) from error
