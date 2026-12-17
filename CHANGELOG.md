@@ -13,6 +13,16 @@ published measurements were taken on.
 
 ### Added
 
+- A prebuilt worker for Apple Silicon (ADR 0013). Releases publish
+  `unridden-worker-<version>-macos-arm64-metal.tar.gz` beside the Linux
+  bundles, listed in `SHA256SUMS` and covered by the build-provenance
+  attestation. It runs on the Metal GPU with Accelerate for BLAS, embeds its
+  shaders, and needs macOS 14.0 or newer and nothing outside the bundle.
+  `unridden-api worker fetch` picks it on an arm64 Mac and refuses Intel
+  Macs, Rosetta, and older macOS before downloading. The snapshot worker
+  stays Linux-only. Fetch now publishes a bundle with one rename that never
+  replaces the output, and refuses a filesystem that cannot do that.
+
 - Calibrated confidence and the escalation gate on the wire (ADR 0012).
   `unridden-api serve --calibration-table table.json` loads a per-bucket
   temperature table and refuses to start unless its `model_sha256`,

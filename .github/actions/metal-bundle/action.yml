@@ -1,0 +1,146 @@
+name: Metal worker bundle
+description: >-
+  Build, pack and prove the macOS arm64 Metal worker bundle (ADR 0013). CI and
+  the release run these same steps, so a pull request exercises the release leg.
+
+inputs:
+  version:
+    description: version the asset name carries
+    required: true
+
+outputs:
+  name:
+    description: file name of the packed bundle
+    value: ${{ steps.pack.outputs.name }}
+  path:
+    description: path of the packed bundle, relative to the workspace
+    value: dist/${{ steps.pack.outputs.name }}
+
+runs:
+  using: composite
+  steps:
+    - name: Build the llama.cpp base runtime with Metal
+      shell: bash
+      run: >-
+        uv run --no-sync python scripts/unridden/build_base_runtime.py
+        --out build/llama-base --metal --no-native
+
+    # The worker build runs ctest, which is the worker-utils test again, this
+    # time through the CMake project linked against the Metal base.
+    - name: Build the worker bundle
+      shell: bash
+      run: >-
+        uv run --no-sync python -m unridden.api.native.build
+        --base build/llama-base --output build/api-worker
+
+    - name: Pack the bundle
+      id: pack
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        name="$(uv run --no-sync python -c 'import os; from unridden.api.native.bundle import asset_name; print(asset_name(os.environ["VERSION"], "metal"))')"
+        uv run --no-sync python -m unridden.api.native.bundle pack \
+          --directory build/api-worker --output "dist/${name}"
+        echo "name=${name}" >> "$GITHUB_OUTPUT"
+
+    - name: Unpack elsewhere and verify
+      id: relocate
+      shell: bash
+      run: |
+        relocated="${RUNNER_TEMP}/relocated/api-worker"
+        uv run --no-sync python -m unridden.api.native.bundle unpack \
+          --archive "dist/${{ steps.pack.outputs.name }}" --output "${relocated}"
+        # Nothing the libraries' stale build-tree run paths point at survives.
+        rm -rf build
+        uv run --no-sync python -m unridden.api.native.bundle verify \
+          --directory "${relocated}"
+        uv run --no-sync python - "${relocated}/build.json" <<'PY'
+        import json, sys
+        from unridden.api.native.build import TESTED_LLAMA_REVISION
+        from unridden.api.native.bundle import MACOS_MINIMUM
+        manifest = json.load(open(sys.argv[1]))
+        assert manifest["platform"] == "macos-arm64", manifest["platform"]
+        assert manifest["backend"] == "metal", manifest["backend"]
+        assert manifest["macos_deployment_target"] == MACOS_MINIMUM, manifest
+        assert manifest["llama_revision"] == TESTED_LLAMA_REVISION
+        assert manifest["tested_revision"] is True
+        names = manifest["runtime_sha256"]
+        assert any(n.startswith("libggml-metal.") for n in names), names
+        assert all(n.endswith(".dylib") for n in names), names
+        PY
+        echo "dir=${relocated}" >> "$GITHUB_OUTPUT"
+
+    # The runner may be newer than the oldest macOS the bundle promises, so the
+    # promise is read from each binary's LC_BUILD_VERSION, not the runner.
+    - name: Check the load commands
+      shell: bash
+      run: |
+        dir="${{ steps.relocate.outputs.dir }}"
+        otool -l "${dir}/build/unridden-worker" | grep -A2 LC_RPATH \
+          | grep '@loader_path/../runtime' >/dev/null
+        outside="$(otool -L "${dir}/build/unridden-worker" "${dir}"/runtime/*.dylib \
+          | grep -E '^\s' | awk '{print $1}' \
+          | grep -vE '^(@rpath/|@loader_path/|/usr/lib/|/System/Library/)' || true)"
+        if [ -n "${outside}" ]; then
+          echo "::error::libraries outside the bundle: ${outside}"
+          exit 1
+        fi
+        want="$(uv run --no-sync python -c 'from unridden.api.native.bundle import MACOS_MINIMUM; print(MACOS_MINIMUM)')"
+        for binary in "${dir}/build/unridden-worker" "${dir}"/runtime/*.dylib; do
+          minos="$(otool -l "${binary}" | awk '$1 == "cmd" && $2 == "LC_BUILD_VERSION" { seen = 1 } seen && $1 == "minos" && !found { print $2; found = 1 }')"
+          if [ "${minos}" != "${want}" ]; then
+            echo "::error::${binary##*/} targets macOS '${minos}', not ${want}"
+            exit 1
+          fi
+        done
+
+    # No model on the runner, so the worker stops at the model load. ggml
+    # registers its Metal backend, and names the device, even when shader setup
+    # fails, so the step also requires the shaders to have compiled.
+    - name: Start the relocated worker without a model
+      shell: bash
+      run: |
+        dir="${{ steps.relocate.outputs.dir }}"
+        set +e
+        DYLD_LIBRARY_PATH="${dir}/runtime" DYLD_PRINT_LIBRARIES=1 \
+          "${dir}/build/unridden-worker" --gpu \
+          --model "${RUNNER_TEMP}/no-model.gguf" --model-sha256 "$(printf '0%.0s' {1..64})" \
+          --runtime-sha256 "$(printf '0%.0s' {1..64})" --runtime-dir "${dir}/runtime" \
+          --context 2048 --batch 256 --ubatch 256 --threads 2 --max-questions 1 \
+          2> "${RUNNER_TEMP}/worker.log" < /dev/null
+        status=$?
+        set -e
+        log="${RUNNER_TEMP}/worker.log"
+        grep -v '^dyld' "${log}" || true
+        if grep -q 'Library not loaded' "${log}"; then
+          grep 'Library not loaded' "${log}"
+          exit 1
+        fi
+        loaded="$(grep -E '^dyld.*lib(ggml|llama)' "${log}" || true)"
+        if [ -z "${loaded}" ]; then
+          echo "::error::DYLD_PRINT_LIBRARIES reported no llama.cpp library"
+          exit 1
+        fi
+        echo "${loaded}"
+        if echo "${loaded}" | grep -v "${dir}/runtime/"; then
+          echo "::error::a llama.cpp library loaded from outside the bundle"
+          exit 1
+        fi
+        if ! grep -q 'ggml_metal_library_init: using embedded metal library' "${log}"; then
+          echo "::error::the embedded Metal shader library was not used"
+          exit 1
+        fi
+        if ! grep -qE 'ggml_metal_library_compile_all: loaded [0-9]+ libraries from embedded data' "${log}"; then
+          echo "::error::the embedded Metal shaders did not compile"
+          exit 1
+        fi
+        if ! grep -q 'ggml_metal_device_init: GPU name:' "${log}"; then
+          echo "::error::no Metal device initialised"
+          exit 1
+        fi
+        if ! grep -q 'WORKER_FAILED Model load failed' "${log}"; then
+          echo "::error::unexpected worker exit ${status}"
+          exit 1
+        fi
+        echo "libraries resolved in the bundle; Metal device initialised; stopped at the missing model"

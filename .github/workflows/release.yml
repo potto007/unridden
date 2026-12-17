@@ -1,8 +1,9 @@
 name: Release
 
 # Publishes the prebuilt worker bundles a `worker fetch` installs, so a casual
-# user never compiles llama.cpp. A `v*` tag builds them; workflow_dispatch runs
-# the same matrix against an existing tag for testing.
+# user never compiles llama.cpp. A `v*` tag builds them; workflow_dispatch reruns
+# them for an existing tag, dispatched on that tag
+# (`gh workflow run release.yml --ref <tag> -f tag=<tag>`).
 #
 # The jobs below need, between them:
 #   permissions: contents: write, id-token: write, attestations: write
@@ -24,6 +25,9 @@ permissions:
   contents: read
 
 env:
+  # Every job builds and attests the run's own commit, so a dispatch must run on
+  # the tag it publishes to; the resolve steps refuse any other ref.
+  RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
   # The architecture set the published CUDA bundles cover: Ampere (80, 86),
   # Ada (89), Hopper (90) and Blackwell (120). Broader than a local build, so
   # a published binary is not guaranteed bit-identical to the numbers in
@@ -103,7 +107,15 @@ jobs:
         id: version
         shell: bash
         run: |
-          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          tag="${RELEASE_TAG}"
+          if ! [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]]; then
+            echo "::error::not a release tag: ${tag}"
+            exit 1
+          fi
+          if [ "${GITHUB_REF}" != "refs/tags/${tag}" ]; then
+            echo "::error::run on the tag: gh workflow run release.yml --ref ${tag} -f tag=${tag}"
+            exit 1
+          fi
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
 
@@ -159,9 +171,54 @@ jobs:
           path: dist/${{ steps.pack.outputs.name }}
           if-no-files-found: error
 
+  metal:
+    name: worker (metal)
+    # macos-15 is the image the CI job proves the bundle on. The bundle's floor
+    # is its deployment target, macOS 14.0, which the shared action checks in
+    # every binary's load commands, so the runner need not be that old.
+    runs-on: macos-15
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --dev
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          tag="${RELEASE_TAG}"
+          if ! [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]]; then
+            echo "::error::not a release tag: ${tag}"
+            exit 1
+          fi
+          if [ "${GITHUB_REF}" != "refs/tags/${tag}" ]; then
+            echo "::error::run on the tag: gh workflow run release.yml --ref ${tag} -f tag=${tag}"
+            exit 1
+          fi
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - id: bundle
+        uses: ./.github/actions/metal-bundle
+        with:
+          version: ${{ steps.version.outputs.version }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bundle-worker-metal
+          path: ${{ steps.bundle.outputs.path }}
+          if-no-files-found: error
+
   publish:
     name: publish
-    needs: bundle
+    needs: [bundle, metal]
     # One matrix builds both kinds, and a failed snapshot-worker leg must not
     # hold back the v1 bundles, so this runs unless the run was cancelled and
     # the step below insists on every v1 bundle instead.
@@ -188,9 +245,9 @@ jobs:
         shell: bash
         run: |
           missing=0
-          for flavor in cuda13 cuda12 cpu; do
-            if ! ls dist/unridden-worker-*-linux-x64-${flavor}.tar.gz >/dev/null 2>&1; then
-              echo "::error::missing the v1 ${flavor} worker bundle"
+          for target in linux-x64-cuda13 linux-x64-cuda12 linux-x64-cpu macos-arm64-metal; do
+            if ! ls dist/unridden-worker-*-${target}.tar.gz >/dev/null 2>&1; then
+              echo "::error::missing the v1 ${target} worker bundle"
               missing=1
             fi
           done
@@ -204,7 +261,12 @@ jobs:
       - name: Resolve tag
         id: version
         shell: bash
-        run: echo "tag=${{ github.event.inputs.tag || github.ref_name }}" >> "$GITHUB_OUTPUT"
+        run: |
+          if [ "${GITHUB_REF}" != "refs/tags/${RELEASE_TAG}" ]; then
+            echo "::error::run on the tag: gh workflow run release.yml --ref ${RELEASE_TAG} -f tag=${RELEASE_TAG}"
+            exit 1
+          fi
+          echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
 
       # One file, in the format `sha256sum -c` reads, listing every asset. This
       # is what `worker fetch` checks a download against.
@@ -218,15 +280,22 @@ jobs:
         with:
           subject-path: dist/*.tar.gz
 
-      # A pushed tag has no release yet; create one from the changelog section
-      # for that version so the assets have somewhere to land. An existing
-      # release (a dispatch rerun, or one made by hand) is left as it is.
+      # The tag may have moved or gone since this run started, so this step and
+      # the upload act only while it still names the commit the bundles came
+      # from. A pushed tag has no release yet; create one from the changelog
+      # section for that version so the assets have somewhere to land. An
+      # existing release (a dispatch rerun, or one made by hand) is left as it is.
       - name: Ensure the release exists
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           tag="${{ steps.version.outputs.tag }}"
+          live="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/${tag}" --jq .sha)"
+          if [ "${live}" != "${GITHUB_SHA}" ]; then
+            echo "::error::${tag} now names ${live}, not ${GITHUB_SHA}"
+            exit 1
+          fi
           if gh release view "$tag" >/dev/null 2>&1; then
             exit 0
           fi
@@ -238,16 +307,23 @@ jobs:
           ' CHANGELOG.md > notes.md
           if [ ! -s notes.md ]; then
             echo "No CHANGELOG section for ${version}; using generated notes"
-            gh release create "$tag" --title "unridden ${version}" --generate-notes
+            gh release create "$tag" --verify-tag --title "unridden ${version}" --generate-notes
           else
-            gh release create "$tag" --title "unridden ${version}" --notes-file notes.md
+            gh release create "$tag" --verify-tag --title "unridden ${version}" --notes-file notes.md
           fi
 
       - name: Upload to the release
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
-          gh release upload "${{ steps.version.outputs.tag }}" \
+          tag="${{ steps.version.outputs.tag }}"
+          live="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/${tag}" --jq .sha)"
+          if [ "${live}" != "${GITHUB_SHA}" ]; then
+            echo "::error::${tag} now names ${live}, not ${GITHUB_SHA}"
+            exit 1
+          fi
+          gh release upload "${tag}" \
             dist/*.tar.gz dist/SHA256SUMS --clobber
 
   docker:
@@ -271,7 +347,15 @@ jobs:
         id: version
         shell: bash
         run: |
-          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          tag="${RELEASE_TAG}"
+          if ! [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]]; then
+            echo "::error::not a release tag: ${tag}"
+            exit 1
+          fi
+          if [ "${GITHUB_REF}" != "refs/tags/${tag}" ]; then
+            echo "::error::run on the tag: gh workflow run release.yml --ref ${tag} -f tag=${tag}"
+            exit 1
+          fi
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
 
       - uses: docker/login-action@v4
