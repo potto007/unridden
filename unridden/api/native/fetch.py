@@ -14,6 +14,7 @@ What this replaces is the compiler, not the verification.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ctypes
 import errno
 import hashlib
@@ -274,10 +275,14 @@ def _rename_noreplace(source: Path, target: Path) -> None:
     `renameat2(RENAME_NOREPLACE)` on Linux and `renamex_np(RENAME_EXCL)` on
     macOS make the existence check and the rename one kernel operation, so
     the target is either absent and then complete, or left as it was. Where
-    neither is available the check and the rename are separate calls.
+    neither is available, `mkdir` claims the target and the rename replaces
+    only that empty directory this call just made; a rename that finds it no
+    longer empty fails rather than replace it.
     """
-    libc = ctypes.CDLL(None, use_errno=True)
     old, new = os.fsencode(source), os.fsencode(target)
+    if b"\0" in old or b"\0" in new:
+        raise ValueError("embedded null byte")
+    libc = ctypes.CDLL(None, use_errno=True)
     result: int | None = None
     if sys.platform == "darwin" and hasattr(libc, "renamex_np"):
         result = libc.renamex_np(old, new, RENAME_EXCL)
@@ -288,9 +293,13 @@ def _rename_noreplace(source: Path, target: Path) -> None:
     code = errno.ENOSYS if result is None else ctypes.get_errno()
     if code not in NOT_SUPPORTED:
         raise OSError(code, os.strerror(code), str(target))
-    if target.exists():
-        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(target))
-    source.rename(target)
+    target.mkdir()
+    try:
+        source.rename(target)
+    except OSError:
+        with contextlib.suppress(OSError):
+            target.rmdir()
+        raise
 
 
 def install(archive: Path, output: Path, *, name: str, kind: str, flavor: str) -> None:

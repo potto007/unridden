@@ -616,3 +616,37 @@ def test_publishing_never_replaces_what_is_at_the_output(
     fetch_module._rename_noreplace(staged, tmp_path / "fresh")
     assert (tmp_path / "fresh" / "build.json").read_text() == "ours"
     assert not staged.exists()
+
+
+def test_the_fallback_never_replaces_a_directory_filled_after_its_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "platform", "plan9")
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    (staged / "build.json").write_text("ours")
+    target = tmp_path / "api-worker"
+    real_rename = Path.rename
+
+    def someone_writes_first(self: Path, destination: Path) -> Path:
+        (target / "theirs.txt").write_text("keep me")
+        return real_rename(self, destination)
+
+    monkeypatch.setattr(Path, "rename", someone_writes_first)
+
+    with pytest.raises(OSError):
+        fetch_module._rename_noreplace(staged, target)
+
+    assert (target / "theirs.txt").read_text() == "keep me"
+    assert (staged / "build.json").read_text() == "ours"
+
+
+def test_a_nul_in_the_output_is_refused_before_libc_sees_it(tmp_path: Path) -> None:
+    staged = tmp_path / "staged"
+    staged.mkdir()
+
+    with pytest.raises(ValueError, match="null byte"):
+        fetch_module._rename_noreplace(staged, tmp_path / "api\0worker")
+
+    assert staged.is_dir()
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["staged"]
