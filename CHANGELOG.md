@@ -9,19 +9,58 @@ worker protocol can change between minor versions without a deprecation
 period. Each release records which llama.cpp revision and which model file its
 published measurements were taken on.
 
-## Unreleased
+## 0.5.0 - 2026-12-17
+
+The model-backed measurements this release adds under `docs/results` were
+taken with Gemma 4 UD-Q4_K_XL GGUFs: the Unsloth instruction-tuned 26B-A4B
+(`gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf`) and E4B
+(`gemma-4-E4B-it-UD-Q4_K_XL.gguf`), the Unsloth instruction-tuned 12B
+(`unsloth/gemma-4-*-GGUF`, in the Tetris model-size comparison), and E2B (in
+the `full-v1` qualification). The pages do not record the 12B file name, or
+the E2B publisher, tuning variant or file name. Every page that names a llama.cpp
+revision names release `v0.4.1` (commit
+`b29c606e28a01b1bc8c1351026a0fa6e616bf6c4`), with `gemma4-layer-range.patch`
+applied for the snapshot worker. `context-harness.md`,
+`tetris-information-correction.md` and `two-stage-micro-deliberation.md` record
+no revision; the last records only its worker's `runtime_sha256` and names no
+GPU. Every other page ran on one 32 GiB RTX 5090. The macOS
+arm64 bundle builds `v0.4.1` too; no measurement on Apple Silicon is published
+yet.
 
 ### Added
 
 - A prebuilt worker for Apple Silicon (ADR 0013). Releases publish
   `unridden-worker-<version>-macos-arm64-metal.tar.gz` beside the Linux
   bundles, listed in `SHA256SUMS` and covered by the build-provenance
-  attestation. It runs on the Metal GPU with Accelerate for BLAS, embeds its
-  shaders, and needs macOS 14.0 or newer and nothing outside the bundle.
+  attestation. It runs on the Metal GPU under `serve --gpu` (without the flag
+  it stays on the CPU) with Accelerate for BLAS, embeds its shaders, and needs macOS 14.0 or newer and nothing outside the bundle.
   `unridden-api worker fetch` picks it on an arm64 Mac and refuses Intel
   Macs, Rosetta, and older macOS before downloading. The snapshot worker
   stays Linux-only. Fetch now publishes a bundle with one rename that never
   replaces the output, and refuses a filesystem that cannot do that.
+
+- An application gateway, `python -m unridden.harness` (ADR 0010,
+  experimental). It sits in front of a `/v2` snapshot service, loads no model,
+  and serves `/health`, `/v1/models`, `/v1/contexts`, `/v1/contexts/{id}` and
+  `/v1/decisions`. By default it captures a context snapshot for each client
+  (keyed by a cookie) and reuses it while its state, invariant instructions
+  and backend match and it has been neither evicted nor expired
+  (`--automatic-ttl`, default 600 s), so a caller
+  sends state and questions and never manages snapshots; `--snapshot-policy
+  manual` leaves capture and release to the caller. It never proxies the raw
+  snapshot, Rider or state-evaluation routes. On a warm context it added
+  about 3.4 ms for one question and 4.3 ms for thirteen
+  ([results](https://github.com/potto007/unridden/blob/v0.5.0/docs/results/context-harness.md),
+  [caller guide](https://github.com/potto007/unridden/blob/v0.5.0/docs/context-harness.md),
+  [deployment](https://github.com/potto007/unridden/blob/v0.5.0/docs/gateway-deployment.md)).
+
+- Uncertainty diagnostics. Each `?diagnostics=true` entry now reports
+  `logit_margin`, `probability_margin` and `normalized_entropy` beside the raw
+  label logits. `unridden.api.gate` fits per-bucket temperatures, scores
+  calibration with leave-one-suite-out cross-fitting, and decides when to
+  re-ask a question with its options permuted or escalate it;
+  `scripts/unridden/evaluate_escalation_gate.py` evaluates that gate on
+  recorded suite runs.
 
 - Calibrated confidence and the escalation gate on the wire (ADR 0012).
   `unridden-api serve --calibration-table table.json` loads a per-bucket
@@ -31,7 +70,7 @@ published measurements were taken on.
   temperature-scaled probabilities, confidence, margin and entropy, the
   bucket and temperature used, and the table's validation status) and
   `gate` (`accept_primary`, `run_permutation_probe` or `escalate`, with the
-  reason). `?probe=true` re-asks borderline Choice and Score questions with
+  reason). `?diagnostics=true&probe=true` re-asks borderline Choice and Score questions with
   their options reversed and reports the realigned result under
   `gate.probe`; the probe's tokens join `usage.input_tokens` and
   `output_tokens` stays 0. `confidence` itself is unchanged
@@ -42,8 +81,42 @@ published measurements were taken on.
   `scripts/unridden/fit_calibration_table.py` fits a table from one model's
   `observations.jsonl`.
 
-- A Tetris demo, `scripts/unridden/play_tetris.py`: Unridden picks every
-  placement through `/v2` Choice questions, with heuristic and random
+- H18 steering on the split profile (ADR 0011). `/v2/decisions` and
+  `/v2/state-evaluations` take an optional `steering` (`alpha`, `scope` of
+  `all` or `last`, and an f32 direction as wide as the model) that adds
+  `alpha * v` to the branch's block-18 residual rows before the upper blocks
+  run. The parent snapshot is never changed, unsteered requests answer bit for
+  bit as before, and `full-v1` or a worker that does not advertise
+  `steering_mode` refuses it with `capability_unavailable`.
+  `scripts/unridden/steer_guardrail.py` drives it
+  ([smoke test](https://github.com/potto007/unridden/blob/v0.5.0/docs/results/h18-steering-smoke.md)).
+
+- An optional block-18 readout through a Tuned Lens on `split18-30-v1`.
+  `serve --snapshot-tuned-lens artifact.json` loads a `tuned-lens-v1`
+  artifact, refused unless its held-out release gates passed and its
+  `model_sha256` matches. With it loaded, `/v2/decisions` accepts
+  `readout.completed_blocks: 18`: a confident question is answered at block 18,
+  and any other continues from the H18 rows already computed into blocks
+  18-29 without recomputing the lower blocks. A branch that saves a result
+  snapshot always takes the block-30 path. The artifact covers the first N
+  option labels it was fitted on; ask a question with more options at the final
+  block. `snapshot_usage.readout_source` names which path answered each
+  question. `scripts/unridden/train_tuned_lens.py`
+  fits an artifact. No artifact ships with this release, and without one a
+  block-18 readout is still refused.
+
+- Two-stage deliberation over snapshots, `unridden.api.snapshots.deliberation`:
+  a first zero-token pass with auxiliary probe questions, a consistency check,
+  and a second pass only for the questions that check flags, or a short Rider
+  scratchpad before the decision. A client-side library and benchmark
+  (`scripts/unridden/benchmark_micro_deliberation.py`), not a served route
+  ([results](https://github.com/potto007/unridden/blob/v0.5.0/docs/results/two-stage-micro-deliberation.md)).
+
+- A Tetris demo, `scripts/unridden/play_tetris.py`: Unridden picks among the
+  placements left after filtering through Choice questions, or Score
+  questions with `--agent score`, by
+  default over the gateway (`--api gateway`; `v2` and `v1` call the native
+  routes), with heuristic and random
   baselines, a `--trace` JSONL log, and `tetris_replay.html` to step through a
   recorded game. NES scoring, a next-piece preview, a `strategy` agent that
   plays for high scores (`--rules` enforces the strategy in code), and a
@@ -67,10 +140,14 @@ published measurements were taken on.
   `validate_api_v2.py` reads the block counts from `/v2/models`, and
   `qualify_snapshots.py` takes `--profile full-v1`; E2B and E4B pass its
   release gates with bit-exact restores
-  ([results](docs/results/full-depth-snapshots.md)).
+  ([results](https://github.com/potto007/unridden/blob/v0.5.0/docs/results/full-depth-snapshots.md)).
 
 ### Fixed
 
+- The Tetris demo's real-time mode gave the controller information too early:
+  the board before the previous piece locked, and the next piece before it
+  entered the preview. A decision now starts only once everything it reads is
+  visible ([correction](https://github.com/potto007/unridden/blob/v0.5.0/docs/results/tetris-information-correction.md)).
 - Failures now reach the server log. `serve` sends the `unridden` loggers to
   stderr (`--log-level`, default info), which the systemd units append to the
   llama.cpp log; worker failure lines (`REQUEST_FAILED`, `PREFLIGHT_FAILED`,
