@@ -56,3 +56,119 @@ jobs:
             unridden/api/native/worker-utils-test.cpp
       - name: Run worker-utils test
         run: ./build/unridden-worker-utils-test
+
+  macos-metal:
+    name: macos-arm64 metal bundle
+    # The arm64 macOS runner is free on a public repository. It builds the
+    # Metal base runtime and worker at the pinned llama.cpp release, then
+    # proves the packed bundle is relocatable: it verifies after unpacking
+    # elsewhere with the build tree deleted (ADR 0013).
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --dev
+      - name: Bundle tests on macOS
+        run: >-
+          uv run --no-sync pytest -q
+          unridden/tests/test_native_bundle.py
+          unridden/tests/test_native_fetch.py
+          unridden/tests/test_native_build.py
+      - name: Build and run worker-utils test
+        run: |
+          mkdir -p build/citest
+          c++ -std=c++17 -Wall -Wextra -Werror -O2 \
+            -o build/citest/unridden-worker-utils-test \
+            unridden/api/native/worker-utils-test.cpp
+          ./build/citest/unridden-worker-utils-test
+      - name: Build the llama.cpp base runtime with Metal
+        run: >-
+          uv run --no-sync python scripts/unridden/build_base_runtime.py
+          --out build/llama-base --metal --no-native
+      # The worker build runs ctest, which is the worker-utils test again,
+      # this time through the CMake project linked against the Metal base.
+      - name: Build the worker bundle
+        run: >-
+          uv run --no-sync python -m unridden.api.native.build
+          --base build/llama-base --output build/api-worker
+      - name: Pack the bundle
+        id: pack
+        run: |
+          name="$(uv run --no-sync python -c 'from unridden.api.native.bundle import asset_name; print(asset_name("0.0.0-ci", "metal"))')"
+          uv run --no-sync python -m unridden.api.native.bundle pack \
+            --directory build/api-worker --output "dist/${name}"
+          echo "name=${name}" >> "$GITHUB_OUTPUT"
+      - name: Unpack elsewhere and verify
+        id: relocate
+        run: |
+          relocated="${RUNNER_TEMP}/relocated/api-worker"
+          uv run --no-sync python -m unridden.api.native.bundle unpack \
+            --archive "dist/${{ steps.pack.outputs.name }}" --output "${relocated}"
+          # Nothing the libraries' stale build-tree run paths point at survives.
+          rm -rf build
+          uv run --no-sync python -m unridden.api.native.bundle verify \
+            --directory "${relocated}"
+          uv run --no-sync python - "${relocated}/build.json" <<'PY'
+          import json, sys
+          from unridden.api.native.build import TESTED_LLAMA_REVISION
+          manifest = json.load(open(sys.argv[1]))
+          assert manifest["platform"] == "macos-arm64", manifest["platform"]
+          assert manifest["backend"] == "metal", manifest["backend"]
+          assert manifest["llama_revision"] == TESTED_LLAMA_REVISION
+          assert manifest["tested_revision"] is True
+          names = manifest["runtime_sha256"]
+          assert any(n.startswith("libggml-metal.") for n in names), names
+          assert all(n.endswith(".dylib") for n in names), names
+          PY
+          echo "dir=${relocated}" >> "$GITHUB_OUTPUT"
+      - name: Check the load commands
+        run: |
+          dir="${{ steps.relocate.outputs.dir }}"
+          otool -l "${dir}/build/unridden-worker" | grep -A2 LC_RPATH \
+            | grep -q '@loader_path/../runtime'
+          outside="$(otool -L "${dir}/build/unridden-worker" "${dir}"/runtime/*.dylib \
+            | grep -E '^\s' | awk '{print $1}' \
+            | grep -vE '^(@rpath/|@loader_path/|/usr/lib/|/System/Library/)' || true)"
+          if [ -n "${outside}" ]; then
+            echo "::error::libraries outside the bundle: ${outside}"
+            exit 1
+          fi
+      # No model on the runner, so the worker stops at the model load. Getting
+      # there means dyld resolved every library inside the bundle and, with
+      # --gpu, that ggml found a Metal device. A runner without one is only
+      # reported: the handshake is a bonus, not the acceptance line.
+      - name: Start the relocated worker without a model
+        run: |
+          dir="${{ steps.relocate.outputs.dir }}"
+          set +e
+          DYLD_LIBRARY_PATH="${dir}/runtime" DYLD_PRINT_LIBRARIES=1 \
+            "${dir}/build/unridden-worker" --gpu \
+            --model "${RUNNER_TEMP}/no-model.gguf" --model-sha256 "$(printf '0%.0s' {1..64})" \
+            --runtime-sha256 "$(printf '0%.0s' {1..64})" --runtime-dir "${dir}/runtime" \
+            --context 2048 --batch 256 --ubatch 256 --threads 2 --max-questions 1 \
+            2> worker.log < /dev/null
+          status=$?
+          set -e
+          cat worker.log
+          if grep -q 'Library not loaded' worker.log; then exit 1; fi
+          loaded="$(grep -E 'lib(ggml|llama)' worker.log | grep -E '^dyld' || true)"
+          if [ -z "${loaded}" ]; then
+            echo "::error::DYLD_PRINT_LIBRARIES reported no llama.cpp library"
+            exit 1
+          fi
+          if echo "${loaded}" | grep -v "${dir}/runtime/"; then
+            echo "::error::a llama.cpp library loaded from outside the bundle"
+            exit 1
+          fi
+          if grep -q 'WORKER_FAILED Model load failed' worker.log; then
+            echo "Metal device found; stopped at the missing model as expected"
+          elif grep -q 'no GPU backend is available' worker.log; then
+            echo "::notice::this runner exposes no Metal device to ggml"
+          else
+            echo "::error::unexpected worker exit ${status}"
+            exit 1
+          fi

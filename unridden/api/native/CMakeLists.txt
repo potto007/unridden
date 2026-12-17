@@ -40,12 +40,22 @@ endforeach()
 # entry: without it CMake also appends the absolute directory the llama.cpp
 # libraries were linked from, which would put the build machine's path into
 # the shipped binary and make its sha256 depend on where it was built.
-set(UNRIDDEN_BUNDLE_RPATH "$ORIGIN/../runtime")
+#
+# On macOS the same shape uses @loader_path, dyld's $ORIGIN, and the API
+# backend exports DYLD_LIBRARY_PATH in place of LD_LIBRARY_PATH (ADR 0013).
+# ld64 has no DT_RPATH/DT_RUNPATH distinction, so there is no dtags flag.
+if(APPLE)
+    set(UNRIDDEN_BUNDLE_RPATH "@loader_path/../runtime")
+else()
+    set(UNRIDDEN_BUNDLE_RPATH "$ORIGIN/../runtime")
+endif()
 function(unridden_relocatable target)
     set_target_properties(${target} PROPERTIES
         INSTALL_RPATH "${UNRIDDEN_BUNDLE_RPATH}"
         BUILD_WITH_INSTALL_RPATH ON)
-    target_link_options(${target} PRIVATE "LINKER:--disable-new-dtags")
+    if(NOT APPLE)
+        target_link_options(${target} PRIVATE "LINKER:--disable-new-dtags")
+    endif()
 endfunction()
 
 add_executable(unridden-worker

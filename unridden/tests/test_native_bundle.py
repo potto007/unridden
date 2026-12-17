@@ -17,9 +17,16 @@ from unridden.api.native.bundle import (
     SNAPSHOT_WORKER_RELATIVE,
     WORKER_RELATIVE,
     asset_name,
+    bundle_digest,
+    digest,
+    flavor_platform,
+    host_platform,
+    library_path_variable,
     pack,
     resolve_manifest_paths,
+    runtime_environment,
     unpack,
+    verify,
 )
 
 
@@ -221,3 +228,129 @@ def test_unpacking_checks_the_executable_the_manifest_names(
 
     with pytest.raises(ValueError, match="unridden-snapshot-worker"):
         unpack(broken, tmp_path / "restored")
+
+
+def test_the_metal_flavor_names_a_macos_arm64_asset() -> None:
+    assert (
+        asset_name("0.5.0", "metal") == "unridden-worker-0.5.0-macos-arm64-metal.tar.gz"
+    )
+    assert flavor_platform("metal") == "macos-arm64"
+    assert flavor_platform("cpu") == "linux-x64"
+
+
+def test_the_snapshot_worker_has_no_macos_asset() -> None:
+    with pytest.raises(ValueError, match="not built for macos-arm64"):
+        asset_name("0.5.0", "metal", "snapshot-worker")
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "expected"),
+    [
+        ("Darwin", "arm64", "macos-arm64"),
+        ("Darwin", "x86_64", "macos-x64"),
+        ("Linux", "x86_64", "linux-x64"),
+        ("Linux", "aarch64", "linux-arm64"),
+        ("Windows", "AMD64", "windows-x64"),
+    ],
+)
+def test_the_host_is_named_the_way_assets_are(
+    system: str, machine: str, expected: str
+) -> None:
+    assert host_platform(system, machine) == expected
+
+
+@pytest.mark.parametrize(
+    ("system", "variable"),
+    [("darwin", "DYLD_LIBRARY_PATH"), ("linux", "LD_LIBRARY_PATH")],
+)
+def test_the_runtime_directory_goes_first_on_the_loader_path(
+    tmp_path: Path, system: str, variable: str
+) -> None:
+    runtime = tmp_path / "runtime"
+
+    fresh = runtime_environment({"HOME": "/h"}, runtime, system)
+    prepended = runtime_environment({variable: "/opt/lib"}, runtime, system)
+
+    assert library_path_variable(system) == variable
+    assert fresh == {"HOME": "/h", variable: str(runtime)}
+    assert prepended[variable] == f"{runtime}:/opt/lib"
+    other = "LD_LIBRARY_PATH" if system == "darwin" else "DYLD_LIBRARY_PATH"
+    assert other not in prepended
+
+
+def _verifiable_bundle(directory: Path) -> Path:
+    worker = directory / WORKER_RELATIVE
+    worker.parent.mkdir(parents=True)
+    worker.write_bytes(b"worker")
+    runtime = directory / RUNTIME_RELATIVE
+    runtime.mkdir()
+    (runtime / "libggml-metal.0.24.0.dylib").write_bytes(b"metal")
+    (runtime / "libggml-metal.0.dylib").symlink_to("libggml-metal.0.24.0.dylib")
+    (runtime / "libggml-metal.dylib").symlink_to("libggml-metal.0.dylib")
+    checksums = {
+        "libggml-metal.0.24.0.dylib": digest(runtime / "libggml-metal.0.24.0.dylib")
+    }
+    (directory / MANIFEST_NAME).write_text(
+        json.dumps(
+            {
+                "schema_version": MANIFEST_SCHEMA_VERSION,
+                "llama_revision": "0" * 40,
+                "platform": "macos-arm64",
+                "backend": "metal",
+                "executable": str(WORKER_RELATIVE),
+                "executable_sha256": digest(worker),
+                "runtime_dir": str(RUNTIME_RELATIVE),
+                "runtime_sha256": checksums,
+                "runtime_bundle_sha256": bundle_digest(checksums),
+            }
+        )
+    )
+    return directory
+
+
+def test_a_dylib_bundle_verifies_after_it_moves(tmp_path: Path) -> None:
+    directory = _verifiable_bundle(tmp_path / "api-worker")
+    archive = pack(directory, tmp_path / "worker.tar.gz")
+
+    restored = unpack(archive, tmp_path / "elsewhere" / "api-worker")
+    manifest = verify(restored)
+
+    assert manifest["backend"] == "metal"
+    runtime = restored / RUNTIME_RELATIVE
+    assert (runtime / "libggml-metal.dylib").resolve() == (
+        runtime / "libggml-metal.0.24.0.dylib"
+    ).resolve()
+
+
+@pytest.mark.parametrize(
+    ("tamper", "message"),
+    [
+        (
+            lambda d: (d / RUNTIME_RELATIVE / "libggml-metal.0.24.0.dylib").write_bytes(
+                b"x"
+            ),
+            "runtime hash differs",
+        ),
+        (lambda d: (d / WORKER_RELATIVE).write_bytes(b"x"), "executable hash"),
+        (
+            lambda d: (d / RUNTIME_RELATIVE / "libggml-metal.0.24.0.dylib").unlink(),
+            "runtime is missing",
+        ),
+    ],
+)
+def test_verify_names_what_changed(tmp_path: Path, tamper: Any, message: str) -> None:
+    directory = _verifiable_bundle(tmp_path / "api-worker")
+    tamper(directory)
+
+    with pytest.raises(ValueError, match=message):
+        verify(directory)
+
+
+def test_verify_checks_the_inventory_digest(tmp_path: Path) -> None:
+    directory = _verifiable_bundle(tmp_path / "api-worker")
+    manifest = json.loads((directory / MANIFEST_NAME).read_text())
+    manifest["runtime_bundle_sha256"] = "0" * 64
+    (directory / MANIFEST_NAME).write_text(json.dumps(manifest))
+
+    with pytest.raises(ValueError, match="runtime bundle hash"):
+        verify(directory)

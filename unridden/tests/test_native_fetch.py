@@ -34,6 +34,7 @@ from unridden.api.native.fetch import (
     fetch,
     parse_checksums,
     release_tag,
+    supported_platform,
 )
 
 VERSION = "0.2.0"
@@ -63,7 +64,7 @@ def _release(tmp_path: Path, *, corrupt: bool = False) -> Path:
     assets = tmp_path / "assets"
     assets.mkdir()
     lines = []
-    for flavor in ("cuda13", "cuda12", "cpu"):
+    for flavor in ("cuda13", "cuda12", "cpu", "metal"):
         name = asset_name(VERSION, flavor)
         pack(source, assets / name)
         recorded = hashlib.sha256((assets / name).read_bytes()).hexdigest()
@@ -72,6 +73,15 @@ def _release(tmp_path: Path, *, corrupt: bool = False) -> Path:
         lines.append(f"{recorded}  {name}")
     (assets / CHECKSUM_FILE).write_text("\n".join(lines) + "\n")
     return assets
+
+
+def _host(monkeypatch: pytest.MonkeyPatch, platform: str) -> None:
+    monkeypatch.setattr(fetch_module, "host_platform", lambda: platform)
+
+
+@pytest.fixture(autouse=True)
+def linux_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    _host(monkeypatch, "linux-x64")
 
 
 @pytest.fixture
@@ -328,3 +338,106 @@ def test_the_default_outputs_are_where_apiconfig_looks() -> None:
     assert defaults.snapshot_worker_path == (
         DEFAULT_OUTPUTS["snapshot-worker"] / SNAPSHOT_WORKER_RELATIVE
     )
+
+
+def test_apple_silicon_installs_the_metal_bundle(
+    tmp_path: Path,
+    offline_release: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _no_gh(monkeypatch)
+    _host(monkeypatch, "macos-arm64")
+    monkeypatch.setattr(
+        fetch_module,
+        "_driver_version",
+        lambda: pytest.fail("macOS has no NVIDIA driver to ask"),
+    )
+    output = tmp_path / "build" / "api-worker"
+
+    result = fetch(
+        output=output,
+        flavor=None,
+        requested_version=VERSION,
+        repository="potto007/unridden",
+        require_attestation=False,
+    )
+
+    assert result["flavor"] == "metal"
+    assert result["asset"] == f"unridden-worker-{VERSION}-macos-arm64-metal.tar.gz"
+    assert (output / WORKER_RELATIVE).is_file()
+    assert "flavor: metal" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("platform", "message"),
+    [
+        ("macos-x64", "Intel macOS is not supported"),
+        ("linux-arm64", "no worker bundle is published for linux-arm64"),
+        ("windows-x64", "no worker bundle is published for windows-x64"),
+    ],
+)
+def test_an_unsupported_host_is_refused_before_any_download(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    message: str,
+) -> None:
+    _host(monkeypatch, platform)
+    monkeypatch.setattr(
+        fetch_module, "download", lambda url, destination: pytest.fail(url)
+    )
+
+    with pytest.raises(FetchError, match=message):
+        fetch(
+            output=tmp_path / "api-worker",
+            flavor=None,
+            requested_version=VERSION,
+            repository="potto007/unridden",
+            require_attestation=False,
+        )
+    assert not (tmp_path / "api-worker").exists()
+
+
+def test_the_snapshot_worker_stays_linux_only(
+    tmp_path: Path, offline_release: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _host(monkeypatch, "macos-arm64")
+
+    with pytest.raises(FetchError, match="linux-x64 only; this machine is macos"):
+        fetch(
+            output=tmp_path / "api-snapshot-worker",
+            kind="snapshot-worker",
+            flavor=None,
+            requested_version=VERSION,
+            repository="potto007/unridden",
+            require_attestation=False,
+        )
+
+
+@pytest.mark.parametrize(
+    ("platform", "flavor"),
+    [("linux-x64", "metal"), ("macos-arm64", "cuda13"), ("macos-arm64", "cpu")],
+)
+def test_a_flavor_for_another_platform_is_refused(
+    tmp_path: Path,
+    offline_release: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    flavor: str,
+) -> None:
+    _host(monkeypatch, platform)
+
+    with pytest.raises(FetchError, match=f"flavor {flavor} is built for"):
+        fetch(
+            output=tmp_path / "api-worker",
+            flavor=flavor,
+            requested_version=VERSION,
+            repository="potto007/unridden",
+            require_attestation=False,
+        )
+
+
+def test_the_published_platforms_pass_through() -> None:
+    assert supported_platform("linux-x64") == "linux-x64"
+    assert supported_platform("macos-arm64") == "macos-arm64"

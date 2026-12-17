@@ -23,11 +23,15 @@ from unridden.api.backend import (
 from unridden.api.compiler import CompiledBatch
 from unridden.api.native.build import (
     TESTED_LLAMA_REVISION,
-    bundle_digest,
-    digest,
     is_tested_revision,
 )
-from unridden.api.native.bundle import read_manifest, resolve_manifest_paths
+from unridden.api.native.bundle import (
+    bundle_digest,
+    digest,
+    read_manifest,
+    resolve_manifest_paths,
+    runtime_environment,
+)
 from unridden.api.schema import BackendProfile, WorkerBatchResult
 
 LOGGER = logging.getLogger("unridden.api.native")
@@ -209,13 +213,7 @@ class NativeBackend:
                 command.append("--gpu")
             if self.batched:
                 command += ["--batched", "--batched-context", str(self.batched_context)]
-            environment = os.environ.copy()
-            current_library_path = environment.get("LD_LIBRARY_PATH")
-            environment["LD_LIBRARY_PATH"] = (
-                f"{runtime_dir}:{current_library_path}"
-                if current_library_path
-                else str(runtime_dir)
-            )
+            environment = runtime_environment(dict(os.environ), runtime_dir)
             self._process = await asyncio.create_subprocess_exec(
                 *command,
                 stdin=asyncio.subprocess.PIPE,

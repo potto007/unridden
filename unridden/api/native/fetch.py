@@ -31,9 +31,15 @@ from pathlib import Path
 from unridden.api.native.build import TESTED_LLAMA_REVISION, TESTED_LLAMA_TAG
 from unridden.api.native.bundle import (
     FLAVORS,
+    KIND_PLATFORMS,
     KINDS,
+    LINUX_PLATFORM,
+    MACOS_PLATFORM,
     MANIFEST_NAME,
+    PLATFORM_FLAVORS,
     asset_name,
+    flavor_platform,
+    host_platform,
     read_manifest,
     unpack,
 )
@@ -85,8 +91,27 @@ def _driver_version() -> tuple[int, ...] | None:
     return tuple(int(part) for part in parts)
 
 
-def detect_flavor() -> tuple[str, str]:
-    """Pick a flavor from the installed driver, and say why."""
+def supported_platform(host: str | None = None) -> str:
+    """This machine's release platform, or a refusal that says what it saw."""
+    platform = host_platform() if host is None else host
+    if platform in PLATFORM_FLAVORS:
+        return platform
+    if platform == "macos-x64":
+        raise FetchError(
+            "Intel macOS is not supported: the macOS bundle is built for Apple "
+            f"Silicon ({MACOS_PLATFORM}) only. Under Rosetta, run an arm64 Python"
+        )
+    published = ", ".join(PLATFORM_FLAVORS)
+    raise FetchError(
+        f"no worker bundle is published for {platform}; releases cover "
+        f"{published}. Build the worker from source instead"
+    )
+
+
+def detect_flavor(platform: str = LINUX_PLATFORM) -> tuple[str, str]:
+    """Pick a flavor for this platform, from the installed driver on Linux."""
+    if platform == MACOS_PLATFORM:
+        return "metal", "Apple Silicon macOS runs the Metal build"
     driver = _driver_version()
     if driver is None:
         return "cpu", "no usable nvidia-smi, so no GPU is assumed"
@@ -184,13 +209,24 @@ def fetch(
 ) -> dict[str, object]:
     if output.exists():
         raise FetchError("output exists; choose a new directory")
+    if kind not in KINDS:
+        raise FetchError(f"unknown bundle kind {kind}")
+    platform = supported_platform()
+    if platform not in KIND_PLATFORMS[kind]:
+        raise FetchError(
+            f"{kind} bundles are published for "
+            f"{', '.join(KIND_PLATFORMS[kind])} only; this machine is {platform}"
+        )
     if flavor is None:
-        flavor, reason = detect_flavor()
+        flavor, reason = detect_flavor(platform)
         print(f"flavor: {flavor} ({reason})")
     elif flavor not in FLAVORS:
         raise FetchError(f"unknown flavor {flavor}")
-    if kind not in KINDS:
-        raise FetchError(f"unknown bundle kind {kind}")
+    elif flavor_platform(flavor) != platform:
+        raise FetchError(
+            f"flavor {flavor} is built for {flavor_platform(flavor)}; "
+            f"this machine is {platform}"
+        )
     tag = release_tag(requested_version)
     name = asset_name(tag.removeprefix("v"), flavor, kind)
     base = f"https://github.com/{repository}/releases/download/{tag}"
@@ -257,14 +293,16 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         choices=tuple(KINDS),
         default="worker",
         help="which bundle to install. snapshot-worker serves the experimental /v2 "
-        "snapshot routes and links a patched llama.cpp (ADR 0006). Default worker",
+        "snapshot routes and links a patched llama.cpp (ADR 0006); it is "
+        "published for Linux only. Default worker",
     )
     parser.add_argument(
         "--flavor",
         choices=FLAVORS,
         default=None,
-        help="which build to install. Default: chosen from the NVIDIA driver "
-        "nvidia-smi reports, or cpu when there is none",
+        help="which build to install. Default: metal on Apple Silicon macOS; "
+        "on Linux, chosen from the NVIDIA driver nvidia-smi reports, or cpu when "
+        "there is none",
     )
     parser.add_argument(
         "--version",

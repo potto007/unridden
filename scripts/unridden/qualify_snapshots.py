@@ -51,8 +51,7 @@ from pathlib import Path
 from typing import Any
 
 from unridden.api.compiler import _options, _question_heading, render
-from unridden.api.native.build import digest
-from unridden.api.native.bundle import read_manifest, resolve_manifest_paths
+from unridden.api.native.bundle import digest, read_manifest, resolve_manifest_paths
 from unridden.api.schema import DecisionRequest, Question
 
 RESTORE_PROB_TOLERANCE = 1e-5
