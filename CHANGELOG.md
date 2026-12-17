@@ -17,9 +17,9 @@ published measurements were taken on.
   Pro with 48 GB, for Gemma 4 E4B and 26B-A4B, beside the v0.5.0 `cuda13`
   worker on an RTX 5090 running the same script
   ([results](docs/results/macos-arm64-metal.md)). On the Mac a warm
-  one-question request took 233 to 348 ms, 10.6 to 18.5 times the RTX 5090's
-  time. E4B needs about 6 GiB of free memory and 26B-A4B about 18 GiB. The
-  README now names the macOS requirements and says that the Metal worker uses
+  one-question request took 233 to 348 ms, 10.6 to 14.9 times the RTX 5090's
+  time. With `--gpu`, the worker's resident memory was about 5.5 GB for E4B
+  and 17.7 GB for 26B-A4B. The README now names the macOS requirements and says that the Metal worker uses
   the GPU only with `--gpu`.
 
 ### Changed

@@ -140,21 +140,27 @@ the [whitepaper](docs/whitepaper.md) has the numbers.
   Rosetta do not. The Linux bundles are built on Ubuntu 24.04, so glibc 2.39 is
   the floor for them; a source build only needs a toolchain that can compile
   llama.cpp.
-- On a Mac, the model shares unified memory with everything else: E4B needs
-  about 6 GiB free and 26B-A4B about 18 GiB, measured on a 48 GB M4 Pro
+- On a Mac, the model shares unified memory with everything else. With
+  `--gpu` at the default 2048-token context, the worker's resident memory was
+  about 5.5 GB for E4B and 17.7 GB for 26B-A4B on a 48 GB M4 Pro, so leave
+  roughly 6 GiB and 18 GiB free. Those are estimates from one machine, not tested minimums
   ([ADR 0013](docs/decisions/0013-macos-arm64-metal-worker-bundle.md),
-  [results](docs/results/macos-arm64-metal.md)). The `/v2` snapshot worker and
-  the gateway that uses it run on Linux only.
+  [results](docs/results/macos-arm64-metal.md)). The `/v2` snapshot worker
+  runs on Linux only; a gateway on a Mac needs a snapshot backend on a Linux
+  machine.
 - Python 3.12 or newer, Git, and uv for the commands below. A source build also
   needs CMake, a C++ toolchain
-  and, for a GPU, the CUDA toolkit. Nothing from llama.cpp is vendored; the
-  build script fetches and compiles the tested release, `v0.4.1`.
+  and, for an NVIDIA GPU, the CUDA toolkit; on a Mac it builds with `--metal`
+  instead of `--cuda` and needs no CUDA toolkit.
+  Nothing from llama.cpp is vendored; the build script fetches and compiles the
+  tested release, `v0.4.1`.
 - For the prebuilt `cuda13` bundle, an NVIDIA driver of 580.65 or newer; for
   `cuda12`, 525.60 or newer. The bundle carries its own `libcudart`,
   `libcublas` and `libcublasLt`, so no CUDA toolkit is needed to run it. The
-  one system library every bundle needs is OpenMP's `libgomp.so.1`
+  one system library every Linux bundle needs is OpenMP's `libgomp.so.1`
   (`libgomp1` on Debian and Ubuntu, `libgomp` on Fedora), which a desktop
-  install already has and a minimal container may not.
+  install already has and a minimal container may not. The `metal` bundle
+  needs nothing outside itself and macOS.
 - About 5.13 GB of disk for the E4B GGUF, or 17 GB for 26B-A4B, downloaded
   separately under the model's licence terms. The v0.5.0 worker download is a
   further ~630 MB for `cuda13`, ~790 MB for `cuda12`, and under 5 MB for `cpu`
@@ -243,9 +249,9 @@ uv run python -m unridden.harness --backend-url http://127.0.0.1:8091 --port 809
 
 Applications then call the gateway on port 8092. The backend stays available on
 its own loopback port. [Deployment and rollback](docs/gateway-deployment.md)
-also cover remote HTTP and optional Unix sockets. The gateway needs a snapshot
-backend, so on a Mac it can only reach one running on a Linux machine. See [measured gateway overhead](docs/results/context-harness.md)
-and the [Tetris integration](docs/results/tetris-demo.md#current-gateway-path).
+also cover remote HTTP and optional Unix sockets. There is no snapshot worker
+for macOS, so a gateway on a Mac needs its backend on a Linux machine. See
+[measured gateway overhead](docs/results/context-harness.md) and the [Tetris integration](docs/results/tetris-demo.md#current-gateway-path).
 
 ### Use the larger 26B-A4B model
 
@@ -282,13 +288,18 @@ below. The request's `model` field stays `local-gemma-unridden-v1` on either
 GGUF; it names the API contract, not a model-selection switch.
 
 A downloaded worker is verified exactly as a compiled one is. Startup re-hashes
-the executable, every runtime library and the model, and refuses to start on
-any mismatch; the download adds the `SHA256SUMS` and attestation checks on top
-of that, and removes the compiler, not a check. See
+the executable and every runtime library and refuses to start on any mismatch.
+It also hashes the model, and refuses a mismatch only when you pin the hash
+with `--model-sha256`. The download adds the `SHA256SUMS` check, and the
+attestation check when `gh` is installed; a failed attestation is a warning
+unless you pass `--require-attestation`. The download removes the compiler,
+not a check. See
 [ADR 0005](docs/decisions/0005-relocatable-prebuilt-worker-bundles.md).
 
-One caveat on the published binaries: every number in `docs/results/` was
-measured on a native build for one GPU architecture. The release bundles are
+One caveat on the published binaries: apart from the
+[macOS measurements](docs/results/macos-arm64-metal.md), which used the v0.5.0
+`metal` and `cuda13` bundles, every number in `docs/results/` was measured on a
+native build for one GPU architecture. The release bundles are
 built with `GGML_NATIVE=OFF` and `CMAKE_CUDA_ARCHITECTURES=80;86;89;90;120`, a
 different compile, so a prebuilt worker is not promised to reproduce those runs
 bit for bit. Measured for the 0.2.0 `cuda13` bundle on an RTX 5090: 10 of
@@ -437,10 +448,12 @@ moves requiring no model call, so they are not API request latencies. See the
 
 **Apple Silicon (`/v1`):** on an M4 Pro MacBook Pro with the v0.5.0 `metal`
 bundle, a warm one-question request took a median of 233–288 ms on E4B and
-331–348 ms on 26B-A4B, 10.6 to 18.5 times the RTX 5090's time for the same
-requests with the v0.5.0 `cuda13` bundle. Startup to the first answer took
-3.4 s and 7.8 s with the model file cached. Use-case accuracy came within one
-question of the RTX 5090. See the [macOS measurements](docs/results/macos-arm64-metal.md)
+331–348 ms on 26B-A4B, 10.6 to 14.9 times the RTX 5090's time for the same
+requests with the v0.5.0 `cuda13` bundle. A 1,400-token prompt took 13.8 to
+18.5 times as long. After the first start, startup to the first answer took
+3.4 s for E4B and 7.8 s for 26B-A4B with the model file cached; the first start
+on the Mac took 18.2 s. Use-case accuracy came within one question of the RTX
+5090. See the [macOS measurements](docs/results/macos-arm64-metal.md)
 for memory, method and limits.
 
 Earlier E4B snapshot request timings remain in the

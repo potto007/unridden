@@ -9,9 +9,11 @@ same measurement script on the RTX 5090 that the other pages in
 GGUF files.
 
 On this Mac a warm single-question request took 233 to 348 ms. That is 10.6 to
-18.5 times the RTX 5090's time for the same request. Startup took 3.4 s for E4B
-and 7.8 to 8.3 s for 26B-A4B, which is faster than on the RTX 5090. Accuracy on
-the 1,286 use-case questions came within one question of the RTX 5090 for each
+14.9 times the RTX 5090's time for the same request, and 13.8 to 18.5 times for
+a 1,400-token prompt. The first start on the Mac took 18.2 s, against 4.5 s for
+the first E4B start on the RTX 5090. After that, startup took 3.4 s for E4B and
+7.8 to 8.3 s for 26B-A4B, which is faster than on the RTX 5090. Accuracy on the
+1,286 use-case questions came within one question of the RTX 5090 for each
 model.
 
 ## Result
@@ -48,10 +50,14 @@ tables below.
 | Rise in system wired memory, idle to loaded | 4.51 GB | 18.19 GB |
 | Rise in GPU memory in use (`IOAccelerator`), idle to loaded | 4.23 GB | 18.22 GB |
 
-In practice E4B needs about 6 GiB of free memory and 26B-A4B about 18 GiB, at
-the default 2048-token context. The worker maps the GGUF and llama.cpp hands
-the mapping to Metal without copying it, so the weights stay file-backed pages.
-Each of the figures above counts them differently:
+From these figures I would leave about 6 GiB free for E4B and 18 GiB for
+26B-A4B, with `--gpu` at the default 2048-token context. That is an estimate
+from one machine that started each run with more than 32 GiB available, not a
+tested minimum. Without `--gpu` the E4B worker's resident size was 8.5 GB.
+
+The worker maps the GGUF and llama.cpp hands the mapping to Metal without
+copying it, so the weights stay file-backed pages. Each of the figures above
+counts them differently:
 
 - Physical footprint is what Activity Monitor shows as Memory. It leaves out
   file-backed pages, so it misses almost all of the model.
@@ -64,7 +70,7 @@ Each of the figures above counts them differently:
 - The two mapped weight buffers are views of the same file mapping, which is
   why together they exceed the size of the file.
 
-The `uv run` server process that owns the worker adds 55 MB of resident memory.
+The Python API process that owns the worker adds 55 MB of resident memory.
 Metal reported a `recommendedMaxWorkingSetSize` of 40,200.9 MB on this 48 GB
 Mac. I did not test a Mac with less memory, so the smallest Mac that runs
 26B-A4B is still unknown.
@@ -108,24 +114,30 @@ The RTX 5090 comparison ran the same day on my Ubuntu 26.10 desktop (AMD
 Ryzen 7 9700X, Linux 7.3, NVIDIA driver 620.73.04). The worker was
 `unridden-worker-0.5.0-linux-x64-cuda13.tar.gz` (sha256
 `3338d6b7a8c5db8b82a9cc957e45539fc30b0e6f1cd2e620cbe69b89319ffdb1`), fetched
-the same way, and both GGUF files had the same sha256 values. The desktop
-session held about 3.3 GiB of the card. The use-case medians here are lower
+the same way. Fetch chose `cuda13` from the driver and matched `SHA256SUMS`;
+`gh` could not check the attestation there. The executable sha256 is
+`ab82d955c2b33b3fb3649e329bf702ac531b0e32b44e4fbf285b6d1c88723959`. I hashed
+both GGUF files on the desktop, and they had the same sha256 values as on the
+Mac. Before the runs, the desktop session held about 3.3 GiB of the card,
+according to `nvidia-smi`. The use-case medians here are lower
 than the 141.7 ms and 201.7 ms in the
 [September comparison](gemma4-e4b-vs-26b-usecases.md), which used an earlier
 native build of the worker.
 
 ## Method
 
-One Python driver started `uv run python -m unridden.api.cli serve --gpu
---model-path <gguf>` as a child process, which is the documented command, and
-talked to it over HTTP on loopback. The server ran with its defaults: context
-2048, batch and ubatch 256, 8 threads, sequential evaluation and shared-prefix
-reuse. Diagnostics stayed off for the latency runs, so these are plain
+One Python driver, itself started with `uv run`, launched
+`python -m unridden.api.cli serve --gpu --model-path <gguf> --port 18090
+--log-level debug` as a child process with the same interpreter, and talked to
+it over HTTP on loopback. This is the documented `serve` command, with debug
+logging so that the worker's offload and buffer lines reach the log. The
+server otherwise ran with its defaults: context 2048, batch and ubatch 256, 8
+threads, sequential evaluation and shared-prefix reuse. Diagnostics stayed off for the latency runs, so these are plain
 `/v1/decisions` requests.
 
 - **Launch to first answer** runs from just before the server process starts
-  to the end of the response to its first request, which is `hello.json`. That
-  span covers Python start-up, the API re-hashing the worker, its runtime
+  to the end of the response to its first request, which is `hello.json`. It
+  does not include `uv`'s own start-up. The span covers Python start-up, the API re-hashing the worker, its runtime
   libraries and the whole model, the model load, and one request. Each model
   had one first start and then ten more, five with the model file left in the
   page cache and five with it evicted just before launch. Eviction used

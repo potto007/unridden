@@ -21,7 +21,9 @@ setup used an RTX 5090, and a minimum E4B GPU size has not been established.
 The model download is 5.13 GB. The worker download is about 630 MB for
 `cuda13` and 790 MB for `cuda12`, and the
 [README requirements](../README.md#requirements) give the driver each one
-needs.
+needs. Both bundles are compiled for CUDA architectures 80, 86, 89, 90 and 120
+(Ampere and newer); an older GPU needs the source build below with its own
+`--cuda-architectures`.
 
 From a clone of this repository, run:
 
