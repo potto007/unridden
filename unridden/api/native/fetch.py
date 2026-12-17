@@ -17,6 +17,7 @@ import argparse
 import hashlib
 import json
 import logging
+import platform
 import re
 import shutil
 import subprocess
@@ -27,13 +28,16 @@ import urllib.request
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as installed_version
 from pathlib import Path
+from typing import Any
 
 from unridden.api.native.build import TESTED_LLAMA_REVISION, TESTED_LLAMA_TAG
 from unridden.api.native.bundle import (
+    FLAVOR_BACKENDS,
     FLAVORS,
     KIND_PLATFORMS,
     KINDS,
     LINUX_PLATFORM,
+    MACOS_MINIMUM,
     MACOS_PLATFORM,
     MANIFEST_NAME,
     PLATFORM_FLAVORS,
@@ -91,26 +95,42 @@ def _driver_version() -> tuple[int, ...] | None:
     return tuple(int(part) for part in parts)
 
 
+def _version(text: str) -> tuple[int, ...]:
+    parts = text.split(".")
+    return tuple(int(part) for part in parts) if all(p.isdigit() for p in parts) else ()
+
+
+def _macos_version() -> tuple[int, ...]:
+    return _version(platform.mac_ver()[0])
+
+
 def supported_platform(host: str | None = None) -> str:
     """This machine's release platform, or a refusal that says what it saw."""
-    platform = host_platform() if host is None else host
-    if platform in PLATFORM_FLAVORS:
-        return platform
-    if platform == "macos-x64":
+    name = host_platform() if host is None else host
+    if name == MACOS_PLATFORM:
+        running = _macos_version()
+        if running and running < _version(MACOS_MINIMUM):
+            raise FetchError(
+                f"the Metal bundle needs macOS {MACOS_MINIMUM} or newer; this Mac "
+                f"runs {'.'.join(str(part) for part in running)}"
+            )
+    if name in PLATFORM_FLAVORS:
+        return name
+    if name == "macos-x64":
         raise FetchError(
             "Intel macOS is not supported: the macOS bundle is built for Apple "
             f"Silicon ({MACOS_PLATFORM}) only. Under Rosetta, run an arm64 Python"
         )
     published = ", ".join(PLATFORM_FLAVORS)
     raise FetchError(
-        f"no worker bundle is published for {platform}; releases cover "
+        f"no worker bundle is published for {name}; releases cover "
         f"{published}. Build the worker from source instead"
     )
 
 
-def detect_flavor(platform: str = LINUX_PLATFORM) -> tuple[str, str]:
+def detect_flavor(host: str = LINUX_PLATFORM) -> tuple[str, str]:
     """Pick a flavor for this platform, from the installed driver on Linux."""
-    if platform == MACOS_PLATFORM:
+    if host == MACOS_PLATFORM:
         return "metal", "Apple Silicon macOS runs the Metal build"
     driver = _driver_version()
     if driver is None:
@@ -198,6 +218,59 @@ def verify_attestation(archive: Path, repository: str, *, required: bool) -> boo
     return False
 
 
+def check_bundle(
+    manifest: dict[str, Any], *, name: str, kind: str, flavor: str
+) -> None:
+    """The unpacked manifest describes the bundle its asset name promised.
+
+    A manifest from before macOS bundles names no platform or backend and is
+    a Linux CUDA or CPU build, which is how it is read here.
+    """
+    expected = {
+        "platform": flavor_platform(flavor),
+        "backend": FLAVOR_BACKENDS[flavor],
+        "executable": str(KINDS[kind]),
+    }
+    found = {
+        "platform": manifest.get("platform", LINUX_PLATFORM),
+        "backend": manifest.get(
+            "backend", "cuda" if manifest.get("cuda", False) else "cpu"
+        ),
+        "executable": manifest.get("executable"),
+    }
+    for field, value in expected.items():
+        if found[field] != value:
+            raise FetchError(
+                f"{name} holds a bundle with {field} {found[field]!r}, not {value!r}"
+            )
+
+
+def install(archive: Path, output: Path, *, name: str, kind: str, flavor: str) -> None:
+    """Unpack beside `output`, check it, then move it into place.
+
+    The bundle is staged in a private sibling directory, so a failure removes
+    only what this call created and never a directory that appeared at
+    `output` in the meantime.
+    """
+    output.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{output.name}-", dir=output.parent))
+    try:
+        staged = unpack(archive, staging / "bundle")
+        check_bundle(
+            read_manifest(staged / MANIFEST_NAME), name=name, kind=kind, flavor=flavor
+        )
+        if output.exists():
+            raise FetchError("output exists; choose a new directory")
+        try:
+            staged.rename(output)
+        except OSError as error:
+            raise FetchError(
+                f"could not move the bundle to {output}: {error}"
+            ) from error
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
 def fetch(
     *,
     output: Path,
@@ -211,21 +284,21 @@ def fetch(
         raise FetchError("output exists; choose a new directory")
     if kind not in KINDS:
         raise FetchError(f"unknown bundle kind {kind}")
-    platform = supported_platform()
-    if platform not in KIND_PLATFORMS[kind]:
+    host = supported_platform()
+    if host not in KIND_PLATFORMS[kind]:
         raise FetchError(
             f"{kind} bundles are published for "
-            f"{', '.join(KIND_PLATFORMS[kind])} only; this machine is {platform}"
+            f"{', '.join(KIND_PLATFORMS[kind])} only; this machine is {host}"
         )
     if flavor is None:
-        flavor, reason = detect_flavor(platform)
+        flavor, reason = detect_flavor(host)
         print(f"flavor: {flavor} ({reason})")
     elif flavor not in FLAVORS:
         raise FetchError(f"unknown flavor {flavor}")
-    elif flavor_platform(flavor) != platform:
+    elif flavor_platform(flavor) != host:
         raise FetchError(
             f"flavor {flavor} is built for {flavor_platform(flavor)}; "
-            f"this machine is {platform}"
+            f"this machine is {host}"
         )
     tag = release_tag(requested_version)
     name = asset_name(tag.removeprefix("v"), flavor, kind)
@@ -248,13 +321,7 @@ def fetch(
                 f"{name} hashes to {actual}, not the {expected} {CHECKSUM_FILE} records"
             )
         attested = verify_attestation(archive, repository, required=require_attestation)
-        try:
-            unpack(archive, output)
-        except Exception:
-            # An install is all or nothing: a half-extracted directory would
-            # otherwise fail the "must not already exist" rule on the retry.
-            shutil.rmtree(output, ignore_errors=True)
-            raise
+        install(archive, output, name=name, kind=kind, flavor=flavor)
 
     manifest = read_manifest(output / MANIFEST_NAME)
     revision = str(manifest.get("llama_revision", ""))

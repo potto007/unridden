@@ -46,8 +46,9 @@ bundles and laid out the same way.
   14.0, recorded in the manifest and passed on to the worker build so the two
   agree.
 - **No dependency outside the bundle.** After the build, `otool -L` on every
-  library must name only `@rpath/`, `@loader_path/`, `/usr/lib/` or
-  `/System/Library/`. Anything else fails the build, not a user's first run.
+  library must name only `/usr/lib/`, `/System/Library/`, or an `@rpath/` or
+  `@loader_path/` name with a file behind it in the runtime directory.
+  Anything else fails the build, not a user's first run.
 - **Inventory by `.dylib`.** The base hashes the real file behind each
   unversioned `lib<name>.dylib` link (`libggml.0.24.0.dylib`), exactly as it
   hashes `libggml.so.0.24.0` on Linux, and the worker build copies the links
@@ -67,10 +68,13 @@ bundles and laid out the same way.
   flavor names the asset: `unridden-worker-<v>-macos-arm64-metal.tar.gz`.
   `worker fetch` picks `metal` on Darwin arm64 without asking `nvidia-smi`,
   refuses Intel macOS (and an x86_64 Python under Rosetta, which reports the
-  same) and any other unpublished host before downloading anything, and
-  refuses a flavor built for another platform. The manifest gains
-  `platform`, `backend` and `macos_deployment_target`; a manifest without
-  them reads as the Linux build it was.
+  same), macOS older than 14.0, and any other unpublished host before
+  downloading anything, and refuses a flavor built for another platform. The
+  manifest gains `platform`, `backend` and `macos_deployment_target`; a
+  manifest without them reads as the Linux build it was. Fetch unpacks into
+  a private directory beside the output, refuses a bundle whose manifest
+  names another platform, backend or executable than its asset name, and
+  only then moves it into place.
 - **Snapshot worker stays Linux-only.** It links the layer-range patched
   runtime and was only ever qualified on CUDA
   ([ADR 0006](0006-split-execution-for-state-snapshots.md)). Asking for a
@@ -107,6 +111,9 @@ executable, every runtime library and the model before the worker starts.
   the determinism claim stays per configuration, as ADR 0005 put it.
 - Metal kernels compile on the worker's first start on each machine, which
   adds to that start, not to any request.
+- Like the startup check since ADR 0005, `bundle verify` hashes the versioned
+  library files, not the `lib<name>.0.dylib` links dyld loads through. A lost
+  link fails loudly at worker start (`Library not loaded`), not silently.
 - Publishing the bundle (release leg, `SHA256SUMS`, attestation) and measuring
   it on a real Mac are separate changes. Until the release builds it, `worker
   fetch` on a Mac names the asset and reports that the release does not list

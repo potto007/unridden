@@ -51,20 +51,29 @@ def _release(tmp_path: Path, *, corrupt: bool = False) -> Path:
     runtime = source / RUNTIME_RELATIVE
     runtime.mkdir()
     (runtime / "libggml-base.so.0.24.0").write_bytes(b"base")
-    (source / MANIFEST_NAME).write_text(
-        json.dumps(
-            {
-                "schema_version": MANIFEST_SCHEMA_VERSION,
-                "llama_revision": REVISION,
-                "executable": str(WORKER_RELATIVE),
-                "runtime_dir": str(RUNTIME_RELATIVE),
-            }
-        )
-    )
     assets = tmp_path / "assets"
     assets.mkdir()
     lines = []
-    for flavor in ("cuda13", "cuda12", "cpu", "metal"):
+    # The Linux manifests are in the pre-macOS shape, naming no platform or
+    # backend, which is what every Linux release so far has published.
+    described: dict[str, dict[str, Any]] = {
+        "cuda13": {"cuda": True},
+        "cuda12": {"cuda": True},
+        "cpu": {},
+        "metal": {"platform": "macos-arm64", "backend": "metal", "cuda": False},
+    }
+    for flavor, fields in described.items():
+        (source / MANIFEST_NAME).write_text(
+            json.dumps(
+                {
+                    "schema_version": MANIFEST_SCHEMA_VERSION,
+                    "llama_revision": REVISION,
+                    "executable": str(WORKER_RELATIVE),
+                    "runtime_dir": str(RUNTIME_RELATIVE),
+                    **fields,
+                }
+            )
+        )
         name = asset_name(VERSION, flavor)
         pack(source, assets / name)
         recorded = hashlib.sha256((assets / name).read_bytes()).hexdigest()
@@ -303,6 +312,7 @@ def test_a_snapshot_bundle_is_fetched_by_kind(
                 "llama_revision": REVISION,
                 "executable": str(SNAPSHOT_WORKER_RELATIVE),
                 "runtime_dir": str(RUNTIME_RELATIVE),
+                "cuda": True,
             }
         )
     )
@@ -441,3 +451,100 @@ def test_a_flavor_for_another_platform_is_refused(
 def test_the_published_platforms_pass_through() -> None:
     assert supported_platform("linux-x64") == "linux-x64"
     assert supported_platform("macos-arm64") == "macos-arm64"
+
+
+@pytest.mark.parametrize(
+    ("flavor", "fields", "message"),
+    [
+        ("metal", {}, "platform 'linux-x64', not 'macos-arm64'"),
+        ("metal", {"platform": "macos-arm64"}, "backend 'cpu', not 'metal'"),
+        ("cuda13", {}, "backend 'cpu', not 'cuda'"),
+        ("cpu", {"executable": str(SNAPSHOT_WORKER_RELATIVE)}, "executable"),
+    ],
+)
+def test_a_bundle_that_is_not_what_its_name_says_is_not_installed(
+    tmp_path: Path,
+    offline_release: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    flavor: str,
+    fields: dict[str, Any],
+    message: str,
+) -> None:
+    _no_gh(monkeypatch)
+    _host(monkeypatch, "macos-arm64" if flavor == "metal" else "linux-x64")
+    source = tmp_path / "mislabelled"
+    executable = Path(fields.get("executable", str(WORKER_RELATIVE)))
+    (source / executable).parent.mkdir(parents=True)
+    (source / executable).write_bytes(b"#!/bin/false\n")
+    (source / RUNTIME_RELATIVE).mkdir()
+    (source / MANIFEST_NAME).write_text(
+        json.dumps(
+            {
+                "schema_version": MANIFEST_SCHEMA_VERSION,
+                "llama_revision": REVISION,
+                "executable": str(WORKER_RELATIVE),
+                "runtime_dir": str(RUNTIME_RELATIVE),
+                **fields,
+            }
+        )
+    )
+    name = asset_name(VERSION, flavor)
+    (offline_release / name).unlink()
+    pack(source, offline_release / name)
+    digest = hashlib.sha256((offline_release / name).read_bytes()).hexdigest()
+    (offline_release / CHECKSUM_FILE).write_text(f"{digest}  {name}\n")
+    output = tmp_path / "build" / "api-worker"
+
+    with pytest.raises(FetchError, match=message):
+        fetch(
+            output=output,
+            flavor=flavor,
+            requested_version=VERSION,
+            repository="potto007/unridden",
+            require_attestation=False,
+        )
+
+    assert not output.exists()
+    assert list(output.parent.iterdir()) == []
+
+
+def test_a_directory_that_appears_during_the_fetch_is_left_alone(
+    tmp_path: Path, offline_release: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output = tmp_path / "build" / "api-worker"
+
+    def someone_else(archive: Path, repository: str, *, required: bool) -> bool:
+        output.mkdir(parents=True)
+        (output / "theirs.txt").write_text("keep me")
+        return False
+
+    monkeypatch.setattr(fetch_module, "verify_attestation", someone_else)
+
+    with pytest.raises(FetchError, match="output exists"):
+        fetch(
+            output=output,
+            flavor="cpu",
+            requested_version=VERSION,
+            repository="potto007/unridden",
+            require_attestation=False,
+        )
+
+    assert (output / "theirs.txt").read_text() == "keep me"
+    assert sorted(path.name for path in output.parent.iterdir()) == ["api-worker"]
+
+
+@pytest.mark.parametrize(
+    ("version", "refused"), [((13, 6, 1), True), ((14, 0), False), ((26, 1), False)]
+)
+def test_the_metal_bundle_needs_its_deployment_target(
+    monkeypatch: pytest.MonkeyPatch, version: tuple[int, ...], refused: bool
+) -> None:
+    monkeypatch.setattr(fetch_module, "_macos_version", lambda: version)
+
+    if refused:
+        with pytest.raises(
+            FetchError, match="needs macOS 14.0 or newer; this Mac runs 13.6.1"
+        ):
+            supported_platform("macos-arm64")
+    else:
+        assert supported_platform("macos-arm64") == "macos-arm64"

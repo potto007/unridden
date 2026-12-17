@@ -67,7 +67,7 @@ from unridden.api.native.build import (
     is_tested_revision,
     sha256_helper,
 )
-from unridden.api.native.bundle import MACOS_PLATFORM, host_platform
+from unridden.api.native.bundle import MACOS_MINIMUM, MACOS_PLATFORM, host_platform
 
 UPSTREAM_REPOSITORY = "https://github.com/ggml-org/llama.cpp.git"
 MAX_JOBS = 4
@@ -78,8 +78,7 @@ CPU_LIBRARIES = ("llama", "llama-common", "ggml", "ggml-base", "ggml-cpu")
 CUDA_LIBRARY = "ggml-cuda"
 METAL_LIBRARIES = ("ggml-metal", "ggml-blas")
 BACKENDS = ("cpu", "cuda", "metal")
-# The oldest macOS a published bundle promises to load on: Sonoma, Metal 3.1.
-MACOS_DEPLOYMENT_TARGET = "14.0"
+MACOS_DEPLOYMENT_TARGET = MACOS_MINIMUM
 # Where a macOS library may point outside the bundle: the OS itself.
 MACOS_SYSTEM_PREFIXES = ("/usr/lib/", "/System/Library/")
 
@@ -346,11 +345,18 @@ def check_macos_dependencies(libraries: Path, names: list[str]) -> None:
     """Every library resolves inside the runtime directory or from the OS.
 
     An absolute path anywhere else, such as Homebrew's `libomp`, is a library
-    the user would have to install, so it fails the build here.
+    the user would have to install, and an `@rpath` name with no file behind
+    it in the runtime would only resolve on the builder, so both fail here.
     """
+    root = libraries.resolve()
     for name in names:
         for dependency in macos_dependencies(libraries / name):
             if dependency.startswith(("@rpath/", "@loader_path/")):
+                target = libraries / dependency.split("/", 1)[1]
+                if not target.is_file() or not target.resolve().is_relative_to(root):
+                    raise ValueError(
+                        f"{name} depends on {dependency}, which is not in the runtime"
+                    )
                 continue
             if dependency.startswith(MACOS_SYSTEM_PREFIXES):
                 continue
@@ -473,7 +479,7 @@ def build(
         "cuda_redistributables": staged,
         "ggml_native": native,
         # Kept for readers that expect the older field name.
-        "cpu_only": not cuda,
+        "cpu_only": backend == "cpu",
         "cmake_options": options,
         # Recorded source patches applied on top of the revision, by sha256.
         # Empty for a stock base.

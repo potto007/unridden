@@ -137,10 +137,11 @@ jobs:
             echo "::error::libraries outside the bundle: ${outside}"
             exit 1
           fi
-      # No model on the runner, so the worker stops at the model load. Getting
-      # there means dyld resolved every library inside the bundle and, with
-      # --gpu, that ggml found a Metal device. A runner without one is only
-      # reported: the handshake is a bonus, not the acceptance line.
+      # No model on the runner, so the worker stops at the model load. What
+      # this proves is the dyld check: every llama.cpp library loaded from the
+      # relocated bundle. ggml registers its Metal backend even when device or
+      # shader setup fails, so reaching the model load says only that a GPU
+      # backend was registered; Metal itself is proven on a real Mac (PR 3/3).
       - name: Start the relocated worker without a model
         run: |
           dir="${{ steps.relocate.outputs.dir }}"
@@ -165,9 +166,9 @@ jobs:
             exit 1
           fi
           if grep -q 'WORKER_FAILED Model load failed' worker.log; then
-            echo "Metal device found; stopped at the missing model as expected"
+            echo "libraries resolved in the bundle; GPU backend registered; stopped at the missing model"
           elif grep -q 'no GPU backend is available' worker.log; then
-            echo "::notice::this runner exposes no Metal device to ggml"
+            echo "::notice::libraries resolved in the bundle; no GPU backend registered on this runner"
           else
             echo "::error::unexpected worker exit ${status}"
             exit 1

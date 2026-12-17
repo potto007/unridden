@@ -119,6 +119,7 @@ def test_a_metal_base_embeds_the_shaders_and_drops_openmp(
     assert manifest["backend"] == "metal"
     assert manifest["ggml_native"] is False
     assert manifest["cuda"] is False
+    assert manifest["cpu_only"] is False
     assert manifest["macos_deployment_target"] == "14.0"
     assert sorted(manifest["runtime_sha256"]) == [
         "libggml-base.0.24.0.dylib",
@@ -154,6 +155,23 @@ def test_a_library_outside_the_runtime_fails_the_macos_build(
         _build_base(tmp_path / "base")
 
 
+@pytest.mark.parametrize(
+    "dependency",
+    ["@rpath/libggml-vulkan.0.dylib", "@rpath/../../../escape/libggml-base.0.dylib"],
+)
+def test_an_rpath_name_the_runtime_cannot_satisfy_fails_the_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dependency: str
+) -> None:
+    fake = FakeBase(monkeypatch, ".dylib")
+    escaped = tmp_path / "escape"
+    escaped.mkdir()
+    (escaped / "libggml-base.0.dylib").write_bytes(b"outside")
+    fake.dependencies["libggml.0.24.0.dylib"] = [dependency]
+
+    with pytest.raises(ValueError, match="which is not in the runtime"):
+        _build_base(tmp_path / "base")
+
+
 def test_a_linux_base_keeps_its_options_and_so_inventory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -167,6 +185,7 @@ def test_a_linux_base_keeps_its_options_and_so_inventory(
     assert not any("OPENMP" in option for option in fake.configured)
     assert manifest["platform"] == "linux-x64"
     assert manifest["backend"] == "cpu"
+    assert manifest["cpu_only"] is True
     assert manifest["macos_deployment_target"] is None
     assert manifest["ggml_native"] is True
     assert "libggml-cpu.so.0.24.0" in manifest["runtime_sha256"]

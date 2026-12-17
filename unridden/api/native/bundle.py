@@ -55,6 +55,9 @@ PLATFORM_FLAVORS = {
     MACOS_PLATFORM: ("metal",),
 }
 FLAVORS = tuple(flavor for flavors in PLATFORM_FLAVORS.values() for flavor in flavors)
+FLAVOR_BACKENDS = {"cuda13": "cuda", "cuda12": "cuda", "cpu": "cpu", "metal": "metal"}
+# The oldest macOS a Metal bundle is built to load on (its deployment target).
+MACOS_MINIMUM = "14.0"
 # The snapshot worker links the layer-range patched runtime and was only ever
 # qualified on CUDA, so it is published for Linux alone.
 KIND_PLATFORMS = {
