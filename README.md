@@ -290,7 +290,8 @@ below. The request's `model` field stays `local-gemma-unridden-v1` on either
 GGUF; it names the API contract, not a model-selection switch.
 
 A downloaded worker is verified exactly as a compiled one is. Startup re-hashes
-the executable and every runtime library and refuses to start on any mismatch.
+the executable and each runtime file listed in its manifest, and refuses to
+start on any mismatch.
 It also hashes the model, and refuses a mismatch only when you pin the hash
 with `--model-sha256`. The download adds the `SHA256SUMS` check, and the
 attestation check when `gh` is installed; a failed attestation is a warning
@@ -300,10 +301,10 @@ not a check. See
 
 One caveat on the published binaries: apart from the
 [macOS measurements](docs/results/macos-arm64-metal.md), which used the v0.5.0
-`metal` and `cuda13` bundles, every number in `docs/results/` was measured on a
-native build for one GPU architecture. The release bundles are
-built with `GGML_NATIVE=OFF` and `CMAKE_CUDA_ARCHITECTURES=80;86;89;90;120`, a
-different compile, so a prebuilt worker is not promised to reproduce those runs
+`metal` and `cuda13` bundles, every GPU number in `docs/results/` was measured
+on a native build for one GPU architecture. The release bundles are built with
+`GGML_NATIVE=OFF`, and the CUDA ones with
+`CMAKE_CUDA_ARCHITECTURES=80;86;89;90;120`, a different compile, so a prebuilt worker is not promised to reproduce those runs
 bit for bit. Measured for the 0.2.0 `cuda13` bundle on an RTX 5090: 10 of
 1,286 suite answers differ from the native reference run and overall accuracy
 is 0.928 against 0.931, which is the same band the batch-size and
@@ -343,9 +344,10 @@ this machine. A CUDA build also copies `libcudart`, `libcublas` and
 worker's CPU unit test, copies the runtime libraries in beside the executable,
 and records every input hash in its own `build.json`. The output directory must
 not already exist; delete it to rebuild. No model is loaded and no GPU work
-happens in either build step. At startup the service re-hashes the worker, the
-runtime files and the model, and refuses to start if any differ from the
-manifest.
+happens in either build step. At startup the service re-hashes the worker and
+the runtime files listed in the manifest, and refuses to start if any differ.
+It hashes the model too, but refuses a mismatch only when `--model-sha256` pins
+it.
 
 Either route produces the same bundle, and it names no path outside itself:
 

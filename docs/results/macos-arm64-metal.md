@@ -114,12 +114,13 @@ The RTX 5090 comparison ran the same day on my Ubuntu 26.10 desktop (AMD
 Ryzen 7 9700X, Linux 7.3, NVIDIA driver 620.73.04). The worker was
 `unridden-worker-0.5.0-linux-x64-cuda13.tar.gz` (sha256
 `3338d6b7a8c5db8b82a9cc957e45539fc30b0e6f1cd2e620cbe69b89319ffdb1`), fetched
-the same way. Fetch chose `cuda13` from the driver and matched `SHA256SUMS`;
-`gh` could not check the attestation there. The executable sha256 is
+with `worker fetch`, which unpacks a download only after it matches the
+release `SHA256SUMS`. I did not keep the fetch output, so there is no record of
+the attestation check on the desktop. The unpacked executable's sha256 is
 `ab82d955c2b33b3fb3649e329bf702ac531b0e32b44e4fbf285b6d1c88723959`. I hashed
 both GGUF files on the desktop, and they had the same sha256 values as on the
-Mac. Before the runs, the desktop session held about 3.3 GiB of the card,
-according to `nvidia-smi`. The use-case medians here are lower
+Mac. `nvidia-smi` showed 3,609 MiB of the card in use before the E4B run and
+3,297 MiB before the use-case suites. The use-case medians here are lower
 than the 141.7 ms and 201.7 ms in the
 [September comparison](gemma4-e4b-vs-26b-usecases.md), which used an earlier
 native build of the worker.

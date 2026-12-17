@@ -23,7 +23,8 @@ The model download is 5.13 GB. The worker download is about 630 MB for
 [README requirements](../README.md#requirements) give the driver each one
 needs. Both bundles are compiled for CUDA architectures 80, 86, 89, 90 and 120
 (Ampere and newer); an older GPU needs the source build below with its own
-`--cuda-architectures`.
+`--cuda-architectures` and a CUDA toolkit that still supports that GPU. CUDA 13
+does not build for GPUs older than Turing, so those need a CUDA 12 toolkit.
 
 From a clone of this repository, run:
 
