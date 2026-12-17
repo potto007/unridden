@@ -12,11 +12,12 @@ published measurements were taken on.
 ## 0.5.0 - 2026-12-17
 
 The model-backed measurements this release adds under `docs/results` were
-taken with the Unsloth Gemma 4 instruction-tuned UD-Q4_K_XL GGUFs
-(`unsloth/gemma-4-*-GGUF`): 26B-A4B (`gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf`),
-E4B (`gemma-4-E4B-it-UD-Q4_K_XL.gguf`), E2B (the `full-v1` qualification) and
-12B (the Tetris model-size comparison); the pages name the E2B and 12B
-variants but not their exact files. Every page that names a llama.cpp
+taken with Gemma 4 UD-Q4_K_XL GGUFs: the Unsloth instruction-tuned 26B-A4B
+(`gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf`) and E4B
+(`gemma-4-E4B-it-UD-Q4_K_XL.gguf`), the Unsloth instruction-tuned 12B
+(`unsloth/gemma-4-*-GGUF`, in the Tetris model-size comparison), and E2B (in
+the `full-v1` qualification). The pages do not record the 12B file name, or
+the E2B publisher, tuning variant or file name. Every page that names a llama.cpp
 revision names release `v0.4.1` (commit
 `b29c606e28a01b1bc8c1351026a0fa6e616bf6c4`), with `gemma4-layer-range.patch`
 applied for the snapshot worker. `context-harness.md`,
@@ -111,9 +112,9 @@ yet.
   (`scripts/unridden/benchmark_micro_deliberation.py`), not a served route
   ([results](https://github.com/potto007/unridden/blob/v0.5.0/docs/results/two-stage-micro-deliberation.md)).
 
-- A Tetris demo, `scripts/unridden/play_tetris.py`: Unridden picks placements
-  through Choice questions (one per move that still has more than one
-  candidate after filtering), or Score questions with `--agent score`, by
+- A Tetris demo, `scripts/unridden/play_tetris.py`: Unridden picks among the
+  placements left after filtering through Choice questions, or Score
+  questions with `--agent score`, by
   default over the gateway (`--api gateway`; `v2` and `v1` call the native
   routes), with heuristic and random
   baselines, a `--trace` JSONL log, and `tetris_replay.html` to step through a
