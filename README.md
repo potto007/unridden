@@ -130,14 +130,21 @@ the [whitepaper](docs/whitepaper.md) has the numbers.
 
 ## Requirements
 
-- An NVIDIA GPU, or CPU if you are patient. The quick start uses the smaller
-  **Gemma 4 E4B** (5.13 GB download). GPU memory also needs room for KV and
-  compute buffers; a minimum E4B GPU size has not been qualified. The larger
-  **26B-A4B** needs about 18 GiB free at the default 2048-token context.
-- Linux on x86_64, glibc 2.39 or newer (Ubuntu 24.04 and later). WSL2 counts;
-  native Windows and macOS do not. The published worker bundles are built on
-  Ubuntu 24.04, so glibc 2.39 is the floor for them; a source build only needs
-  a toolchain that can compile llama.cpp.
+- An NVIDIA GPU, an Apple Silicon Mac, or CPU if you are patient. The quick
+  start uses the smaller **Gemma 4 E4B** (5.13 GB download). GPU memory also
+  needs room for KV and compute buffers; a minimum E4B GPU size has not been
+  qualified. The larger **26B-A4B** needs about 18 GiB free at the default
+  2048-token context.
+- Linux on x86_64, glibc 2.39 or newer (Ubuntu 24.04 and later), or macOS 14.0
+  or newer on Apple Silicon. WSL2 counts; native Windows, Intel Macs and
+  Rosetta do not. The Linux bundles are built on Ubuntu 24.04, so glibc 2.39 is
+  the floor for them; a source build only needs a toolchain that can compile
+  llama.cpp.
+- On a Mac, the model shares unified memory with everything else: E4B needs
+  about 6 GiB free and 26B-A4B about 18 GiB, measured on a 48 GB M4 Pro
+  ([ADR 0013](docs/decisions/0013-macos-arm64-metal-worker-bundle.md),
+  [results](docs/results/macos-arm64-metal.md)). The `/v2` snapshot worker and
+  the gateway that uses it run on Linux only.
 - Python 3.12 or newer, Git, and uv for the commands below. A source build also
   needs CMake, a C++ toolchain
   and, for a GPU, the CUDA toolkit. Nothing from llama.cpp is vendored; the
@@ -149,12 +156,13 @@ the [whitepaper](docs/whitepaper.md) has the numbers.
   (`libgomp1` on Debian and Ubuntu, `libgomp` on Fedora), which a desktop
   install already has and a minimal container may not.
 - About 5.13 GB of disk for the E4B GGUF, or 17 GB for 26B-A4B, downloaded
-  separately under the model's licence terms. A v0.4.0 cuda13 worker download
-  is a further ~630 MB; leave additional room for the unpacked runtime.
+  separately under the model's licence terms. The v0.5.0 worker download is a
+  further ~630 MB for `cuda13`, ~790 MB for `cuda12`, and under 5 MB for `cpu`
+  or `metal`; leave additional room for the unpacked runtime.
 
 ## Quick start
 
-Start with **Gemma 4 E4B**: a 5.13 GB download and the released v0.4.0 worker,
+Start with **Gemma 4 E4B**: a 5.13 GB download and the released v0.5.0 worker,
 with no compiler needed. See the [matched model comparison](docs/results/gemma4-e4b-vs-26b-usecases.md)
 for the measured speed and accuracy tradeoff. These commands run from the
 repository root:
@@ -168,10 +176,11 @@ cd unridden
 # 1. Install. Needs Python 3.12+ and uv.
 uv sync
 
-# 2. Download a prebuilt worker. Picks cuda13, cuda12 or cpu from your NVIDIA
-#    driver and says which; --flavor overrides it. Checks SHA256SUMS and, when
-#    gh is installed, build provenance (--require-attestation requires both).
-uv run python -m unridden.api.cli worker fetch --version 0.4.0 --output build/api-worker
+# 2. Download a prebuilt worker. Picks metal on an Apple Silicon Mac, and
+#    cuda13, cuda12 or cpu from your NVIDIA driver on Linux, and says which;
+#    --flavor overrides it. Checks SHA256SUMS and, when gh is installed, build
+#    provenance (--require-attestation requires both).
+uv run python -m unridden.api.cli worker fetch --version 0.5.0 --output build/api-worker
 
 # 3. Download E4B into models/ (5.13 GB, Apache-2.0, not gated).
 uv run --with huggingface_hub hf download unsloth/gemma-4-E4B-it-GGUF \
@@ -184,7 +193,9 @@ uv run python -m unridden.api.cli run \
 ```
 
 For CPU, remove `--gpu` from `run` and `serve`; the worker download chooses a
-CPU bundle when no compatible NVIDIA driver is detected. If the output file
+CPU bundle when no compatible NVIDIA driver is detected. On a Mac, keep
+`--gpu`: the `metal` bundle runs on the GPU only with that flag, and without it
+the measured E4B requests took about three times as long. If the output file
 already exists, choose a new name. The worker download and build commands also
 need an output directory that does not already exist.
 
@@ -212,9 +223,9 @@ curl -s -X POST http://127.0.0.1:8090/v1/decisions \
 
 This is the `/v1` decision API: E4B needs only `--model-path`, with no snapshot
 profile. For E4B's experimental `/v2` snapshots, use the
-[E4B snapshot setup](docs/e4b-snapshots.md). **The v0.4.0 snapshot bundle does
-not support E4B's `full-v1` profile; that path currently requires a source
-build.** The `run` command evaluates `/v1` requests only.
+[E4B snapshot setup](docs/e4b-snapshots.md), which fetches the v0.5.0 snapshot
+bundle. **Snapshots need Linux and an NVIDIA GPU; there is no snapshot worker
+for macOS.** The `run` command evaluates `/v1` requests only.
 
 ### Automatic snapshots for applications
 
@@ -232,9 +243,8 @@ uv run python -m unridden.harness --backend-url http://127.0.0.1:8091 --port 809
 
 Applications then call the gateway on port 8092. The backend stays available on
 its own loopback port. [Deployment and rollback](docs/gateway-deployment.md)
-also cover remote HTTP and optional Unix sockets. The smaller E4B snapshot
-backend still requires the source setup above; the gateway does not remove that
-requirement. See [measured gateway overhead](docs/results/context-harness.md)
+also cover remote HTTP and optional Unix sockets. The gateway needs a snapshot
+backend, so on a Mac it can only reach one running on a Linux machine. See [measured gateway overhead](docs/results/context-harness.md)
 and the [Tetris integration](docs/results/tetris-demo.md#current-gateway-path).
 
 ### Use the larger 26B-A4B model
@@ -424,6 +434,14 @@ level-29 runs ended at 39 and 64 pieces. These are simulated falling-block
 games, not a live NES demonstration. The times include controller work and
 moves requiring no model call, so they are not API request latencies. See the
 [correction and limited rerun](docs/results/tetris-information-correction.md).
+
+**Apple Silicon (`/v1`):** on an M4 Pro MacBook Pro with the v0.5.0 `metal`
+bundle, a warm one-question request took a median of 233–288 ms on E4B and
+331–348 ms on 26B-A4B, 10.6 to 18.5 times the RTX 5090's time for the same
+requests with the v0.5.0 `cuda13` bundle. Startup to the first answer took
+3.4 s and 7.8 s with the model file cached. Use-case accuracy came within one
+question of the RTX 5090. See the [macOS measurements](docs/results/macos-arm64-metal.md)
+for memory, method and limits.
 
 Earlier E4B snapshot request timings remain in the
 [historical detailed report](docs/results/full-depth-snapshots.md#e4b-checkpoint-42).

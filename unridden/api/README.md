@@ -14,9 +14,10 @@ Either download a published bundle or compile one. They produce the same
 directory and are verified identically at startup.
 
 ```bash
-# Picks cuda13, cuda12 or cpu from the NVIDIA driver and says which, checks the
-# download against the release SHA256SUMS and (with gh installed) GitHub's
-# build provenance, then unpacks into a directory that must not already exist.
+# Picks metal on an Apple Silicon Mac, and cuda13, cuda12 or cpu from the
+# NVIDIA driver on Linux, and says which. Checks the download against the
+# release SHA256SUMS and (with gh installed) GitHub's build provenance, then
+# unpacks into a directory that must not already exist.
 python -m unridden.api.cli worker fetch --output build/api-worker
 ```
 
