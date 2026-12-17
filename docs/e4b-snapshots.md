@@ -1,40 +1,54 @@
-# Gemma 4 E4B snapshots: current source only
+# Gemma 4 E4B snapshots
 
 For a first decision, use the [prebuilt E4B quick start](../README.md#quick-start).
 This guide adds the experimental `/v2` API: create a reusable context snapshot,
 then ask questions against it. E4B uses **`full-v1` at checkpoint 42**. It has
 no intermediate checkpoint or promotion.
 
-**Release boundary, checked September 27, 2026:** the latest release is v0.4.0.
-Its prebuilt `/v1` worker accepts E4B, but its snapshot worker only supports
-`split18-30-v1` for 26B-A4B. Fetching that snapshot bundle will not enable E4B.
-Use the current repository source and build the snapshot worker below; an
-installed bundle must explicitly list `full-v1` in its manifest's `profiles`.
-See [ADR 0009](decisions/0009-full-depth-snapshot-profile.md) and the
-[qualification results](results/full-depth-snapshots.md).
+**Release boundary, checked December 17, 2026:** v0.5.0 is the first release
+whose snapshot bundles support E4B. The manifests of its `cuda13` and `cuda12`
+bundles list `full-v1` beside `split18-30-v1`, and the `cuda13` bundle ran this
+guide on an RTX 5090. The v0.4.0 snapshot bundle supports only `split18-30-v1`
+for 26B-A4B, so replace it if you have it. There is no snapshot bundle for
+macOS or for CPU. See [ADR 0009](decisions/0009-full-depth-snapshot-profile.md)
+and the [qualification results](results/full-depth-snapshots.md), which were
+measured on a source build.
 
-## Install and build
+## Install
 
-Use Linux or WSL2, Python 3.12+, uv, Git, CMake, a C++ toolchain, and the CUDA
-toolkit for your NVIDIA GPU. The qualified setup used an RTX 5090; a minimum
-E4B GPU size has not been established. The model download is 5.13 GB, and the
-build needs additional disk for llama.cpp and its runtime. No model is loaded
-during the build.
+Use Linux or WSL2 with an NVIDIA GPU, Python 3.12+, uv and Git. The qualified
+setup used an RTX 5090, and a minimum E4B GPU size has not been established.
+The model download is 5.13 GB. The worker download is about 630 MB for
+`cuda13` and 790 MB for `cuda12`, and the
+[README requirements](../README.md#requirements) give the driver each one
+needs.
 
-From a current clone of this repository, run:
+From a clone of this repository, run:
 
 ```bash
 uv sync
 uv run --with huggingface_hub hf download unsloth/gemma-4-E4B-it-GGUF \
   gemma-4-E4B-it-UD-Q4_K_XL.gguf --local-dir models
 
+# The output directory must be new.
+uv run python -m unridden.api.cli worker fetch --kind snapshot-worker \
+  --version 0.5.0 --output build/api-snapshot-worker
+```
+
+### Build from source instead
+
+A source build also needs CMake, a C++ toolchain, the CUDA toolkit for your GPU
+and more disk for llama.cpp and its runtime. The build loads no model. It
+replaces the `worker fetch` command above:
+
+```bash
 # Use your GPU's compute capability: 120 for an RTX 5090, 89 for an RTX 4090.
 # Both output directories must be new; choose new names if they already exist.
 uv run python scripts/unridden/build_base_runtime.py \
   --out build/llama-base-e4b-full --cuda --cuda-architectures 120 \
   --patch unridden/api/native/patches/gemma4-layer-range.patch
 uv run python -m unridden.api.native.snapshots.build \
-  --base build/llama-base-e4b-full --output build/api-snapshot-worker-e4b-full
+  --base build/llama-base-e4b-full --output build/api-snapshot-worker
 ```
 
 The base runtime uses the tested llama.cpp release plus the layer-range patch
@@ -42,15 +56,18 @@ required by the snapshot worker build. E4B itself runs all 42 blocks through
 the stock whole-model graph. Keep the worker and its own `build.json` together;
 do not pair this binary with a manifest from a downloaded or older bundle.
 
-Check the profile before loading the model:
+## Check the profile
+
+Either route leaves the manifest in the same place. Check it before loading the
+model:
 
 ```bash
 uv run python - <<'PY'
 import json
 from pathlib import Path
 
-manifest = json.loads(Path("build/api-snapshot-worker-e4b-full/build.json").read_text())
-assert manifest.get("profiles", {}).get("full-v1") == "full", "Rebuild from current source"
+manifest = json.loads(Path("build/api-snapshot-worker/build.json").read_text())
+assert manifest.get("profiles", {}).get("full-v1") == "full", "This bundle predates full-v1"
 print("E4B full-v1 profile is available")
 PY
 ```
@@ -61,8 +78,8 @@ PY
 uv run python -m unridden.api.cli serve --gpu --snapshots --no-v1 \
   --snapshot-profile full-v1 \
   --model-path models/gemma-4-E4B-it-UD-Q4_K_XL.gguf \
-  --snapshot-worker build/api-snapshot-worker-e4b-full/build/unridden-snapshot-worker \
-  --snapshot-manifest build/api-snapshot-worker-e4b-full/build.json \
+  --snapshot-worker build/api-snapshot-worker/build/unridden-snapshot-worker \
+  --snapshot-manifest build/api-snapshot-worker/build.json \
   --snapshot-store-dir build/snapshots-e4b-full \
   --host 127.0.0.1 --port 8091
 ```

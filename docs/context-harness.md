@@ -249,8 +249,8 @@ This first version supports a single front process, ephemeral scopes and local
 capabilities. Shared production use needs authenticated ingress, exact backend
 identity, an operational capacity policy and a reviewed shared registry if
 multiple front workers or seamless restarts are needed. E4B full-profile
-checkpoint discovery is supported; the native source build requirement remains
-in [the E4B guide](e4b-snapshots.md).
+checkpoint discovery is supported, and [the E4B guide](e4b-snapshots.md)
+installs the v0.5.0 snapshot bundle that serves it.
 
 ## Verification
 
