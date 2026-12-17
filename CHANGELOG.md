@@ -19,8 +19,8 @@ published measurements were taken on.
   ([results](docs/results/macos-arm64-metal.md)). On the Mac a warm
   one-question request took 233 to 348 ms, 10.6 to 14.9 times the RTX 5090's
   time. With `--gpu`, the worker's resident memory was about 5.5 GB for E4B
-  and 17.7 GB for 26B-A4B. The README now names the macOS requirements and says that the Metal worker uses
-  the GPU only with `--gpu`.
+  and 17.7 GB for 26B-A4B. The README now names the macOS requirements and
+  says that the Metal worker uses the GPU only with `--gpu`.
 
 ### Changed
 

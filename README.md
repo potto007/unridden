@@ -143,7 +143,8 @@ the [whitepaper](docs/whitepaper.md) has the numbers.
 - On a Mac, the model shares unified memory with everything else. With
   `--gpu` at the default 2048-token context, the worker's resident memory was
   about 5.5 GB for E4B and 17.7 GB for 26B-A4B on a 48 GB M4 Pro, so leave
-  roughly 6 GiB and 18 GiB free. Those are estimates from one machine, not tested minimums
+  roughly 6 GiB and 18 GiB free. Those are estimates from one machine, not
+  tested minimums
   ([ADR 0013](docs/decisions/0013-macos-arm64-metal-worker-bundle.md),
   [results](docs/results/macos-arm64-metal.md)). The `/v2` snapshot worker
   runs on Linux only; a gateway on a Mac needs a snapshot backend on a Linux
@@ -251,7 +252,8 @@ Applications then call the gateway on port 8092. The backend stays available on
 its own loopback port. [Deployment and rollback](docs/gateway-deployment.md)
 also cover remote HTTP and optional Unix sockets. There is no snapshot worker
 for macOS, so a gateway on a Mac needs its backend on a Linux machine. See
-[measured gateway overhead](docs/results/context-harness.md) and the [Tetris integration](docs/results/tetris-demo.md#current-gateway-path).
+[measured gateway overhead](docs/results/context-harness.md) and the
+[Tetris integration](docs/results/tetris-demo.md#current-gateway-path).
 
 ### Use the larger 26B-A4B model
 

@@ -132,16 +132,17 @@ One Python driver, itself started with `uv run`, launched
 it over HTTP on loopback. This is the documented `serve` command, with debug
 logging so that the worker's offload and buffer lines reach the log. The
 server otherwise ran with its defaults: context 2048, batch and ubatch 256, 8
-threads, sequential evaluation and shared-prefix reuse. Diagnostics stayed off for the latency runs, so these are plain
-`/v1/decisions` requests.
+threads, sequential evaluation and shared-prefix reuse. Diagnostics stayed off
+for the latency runs, so these are plain `/v1/decisions` requests.
 
 - **Launch to first answer** runs from just before the server process starts
   to the end of the response to its first request, which is `hello.json`. It
-  does not include `uv`'s own start-up. The span covers Python start-up, the API re-hashing the worker, its runtime
-  libraries and the whole model, the model load, and one request. Each model
-  had one first start and then ten more, five with the model file left in the
-  page cache and five with it evicted just before launch. Eviction used
-  `msync(MS_INVALIDATE)` on a mapping of the file on macOS and
+  does not include `uv`'s own start-up. The span covers Python start-up, the
+  API re-hashing the worker, its runtime libraries and the whole model, the
+  model load, and one request. Each model had one first start and then ten
+  more, five with the model file left in the page cache and five with it
+  evicted just before launch. Eviction used `msync(MS_INVALIDATE)` on a
+  mapping of the file on macOS and
   `posix_fadvise(POSIX_FADV_DONTNEED)` on Linux, with `mincore` confirming
   whether the pages were resident. The startup hash reads the whole file
   first, so an evicted start pays for one sequential read of the file and the
