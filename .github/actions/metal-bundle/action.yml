@@ -78,7 +78,7 @@ runs:
       run: |
         dir="${{ steps.relocate.outputs.dir }}"
         otool -l "${dir}/build/unridden-worker" | grep -A2 LC_RPATH \
-          | grep -q '@loader_path/../runtime'
+          | grep '@loader_path/../runtime' >/dev/null
         outside="$(otool -L "${dir}/build/unridden-worker" "${dir}"/runtime/*.dylib \
           | grep -E '^\s' | awk '{print $1}' \
           | grep -vE '^(@rpath/|@loader_path/|/usr/lib/|/System/Library/)' || true)"
@@ -88,7 +88,7 @@ runs:
         fi
         want="$(uv run --no-sync python -c 'from unridden.api.native.bundle import MACOS_MINIMUM; print(MACOS_MINIMUM)')"
         for binary in "${dir}/build/unridden-worker" "${dir}"/runtime/*.dylib; do
-          minos="$(otool -l "${binary}" | awk '$1 == "cmd" && $2 == "LC_BUILD_VERSION" { seen = 1 } seen && $1 == "minos" { print $2; exit }')"
+          minos="$(otool -l "${binary}" | awk '$1 == "cmd" && $2 == "LC_BUILD_VERSION" { seen = 1 } seen && $1 == "minos" && !found { print $2; found = 1 }')"
           if [ "${minos}" != "${want}" ]; then
             echo "::error::${binary##*/} targets macOS '${minos}', not ${want}"
             exit 1
@@ -96,9 +96,8 @@ runs:
         done
 
     # No model on the runner, so the worker stops at the model load. ggml
-    # registers its Metal backend even when device or shader setup fails, so
-    # the step also requires the embedded shader library and a named Metal
-    # device in the log.
+    # registers its Metal backend, and names the device, even when shader setup
+    # fails, so the step also requires the shaders to have compiled.
     - name: Start the relocated worker without a model
       shell: bash
       run: |
@@ -130,6 +129,10 @@ runs:
         fi
         if ! grep -q 'ggml_metal_library_init: using embedded metal library' "${log}"; then
           echo "::error::the embedded Metal shader library was not used"
+          exit 1
+        fi
+        if ! grep -qE 'ggml_metal_library_compile_all: loaded [0-9]+ libraries from embedded data' "${log}"; then
+          echo "::error::the embedded Metal shaders did not compile"
           exit 1
         fi
         if ! grep -q 'ggml_metal_device_init: GPU name:' "${log}"; then
