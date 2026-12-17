@@ -9,6 +9,25 @@ worker protocol can change between minor versions without a deprecation
 period. Each release records which llama.cpp revision and which model file its
 published measurements were taken on.
 
+## Unreleased
+
+### Added
+
+- Measurements of the v0.5.0 `macos-arm64-metal` worker on an M4 Pro MacBook
+  Pro with 48 GB, for Gemma 4 E4B and 26B-A4B, beside the v0.5.0 `cuda13`
+  worker on an RTX 5090 running the same script
+  ([results](docs/results/macos-arm64-metal.md)). On the Mac a warm
+  one-question request took 233 to 348 ms, 10.6 to 14.9 times the RTX 5090's
+  time. With `--gpu`, the worker's resident memory was about 5.5 GB for E4B
+  and 17.7 GB for 26B-A4B. The README now names the macOS requirements and
+  says that the Metal worker uses the GPU only with `--gpu`.
+
+### Changed
+
+- The E4B snapshot guide installs the v0.5.0 snapshot bundle with
+  `worker fetch --kind snapshot-worker`. Its `cuda13` and `cuda12` manifests
+  list `full-v1`, so E4B snapshots no longer need a source build.
+
 ## 0.5.0 - 2026-12-17
 
 The model-backed measurements this release adds under `docs/results` were
