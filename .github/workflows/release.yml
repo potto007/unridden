@@ -159,9 +159,46 @@ jobs:
           path: dist/${{ steps.pack.outputs.name }}
           if-no-files-found: error
 
+  metal:
+    name: worker (metal)
+    # macos-15 is the image the CI job proves the bundle on. The bundle's floor
+    # is its deployment target, macOS 14.0, which the shared action checks in
+    # every binary's load commands, so the runner need not be that old.
+    runs-on: macos-15
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --dev
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - id: bundle
+        uses: ./.github/actions/metal-bundle
+        with:
+          version: ${{ steps.version.outputs.version }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bundle-worker-metal
+          path: ${{ steps.bundle.outputs.path }}
+          if-no-files-found: error
+
   publish:
     name: publish
-    needs: bundle
+    needs: [bundle, metal]
     # One matrix builds both kinds, and a failed snapshot-worker leg must not
     # hold back the v1 bundles, so this runs unless the run was cancelled and
     # the step below insists on every v1 bundle instead.
@@ -188,9 +225,9 @@ jobs:
         shell: bash
         run: |
           missing=0
-          for flavor in cuda13 cuda12 cpu; do
-            if ! ls dist/unridden-worker-*-linux-x64-${flavor}.tar.gz >/dev/null 2>&1; then
-              echo "::error::missing the v1 ${flavor} worker bundle"
+          for target in linux-x64-cuda13 linux-x64-cuda12 linux-x64-cpu macos-arm64-metal; do
+            if ! ls dist/unridden-worker-*-${target}.tar.gz >/dev/null 2>&1; then
+              echo "::error::missing the v1 ${target} worker bundle"
               missing=1
             fi
           done
