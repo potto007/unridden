@@ -5,7 +5,8 @@ A worker install is one directory, and everything the API needs is inside it:
     <dir>/build.json                the build manifest
     <dir>/build/unridden-worker    the executable (a snapshot bundle carries
                                     build/unridden-snapshot-worker instead)
-    <dir>/runtime/*.so*             the shared libraries it links and dlopens
+    <dir>/runtime/                  the shared libraries it links and dlopens
+                                    (*.so* on Linux, *.dylib on macOS)
 
 That directory is the unit that moves. A local build writes it, `pack` turns it
 into a tarball, `unpack` puts it back somewhere else, and nothing in it names
@@ -21,7 +22,10 @@ install built before 0.2.0 keeps starting. They are simply not relocatable.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import platform
+import sys
 import tarfile
 from pathlib import Path
 from typing import Any
@@ -42,17 +46,86 @@ KINDS = {"worker": WORKER_RELATIVE, "snapshot-worker": SNAPSHOT_WORKER_RELATIVE}
 # CMake scratch or a stray log can never ride along into a release asset.
 BUNDLE_MEMBERS = (Path(MANIFEST_NAME), WORKER_RELATIVE.parent, RUNTIME_RELATIVE)
 
-FLAVORS = ("cuda13", "cuda12", "cpu")
-PLATFORM = "linux-x64"
+LINUX_PLATFORM = "linux-x64"
+MACOS_PLATFORM = "macos-arm64"
+# Each flavor is built for exactly one platform (ADR 0013), so the flavor alone
+# names the asset's platform.
+PLATFORM_FLAVORS = {
+    LINUX_PLATFORM: ("cuda13", "cuda12", "cpu"),
+    MACOS_PLATFORM: ("metal",),
+}
+FLAVORS = tuple(flavor for flavors in PLATFORM_FLAVORS.values() for flavor in flavors)
+FLAVOR_BACKENDS = {"cuda13": "cuda", "cuda12": "cuda", "cpu": "cpu", "metal": "metal"}
+# The oldest macOS a Metal bundle is built to load on (its deployment target).
+MACOS_MINIMUM = "14.0"
+# The snapshot worker links the layer-range patched runtime and was only ever
+# qualified on CUDA, so it is published for Linux alone.
+KIND_PLATFORMS = {
+    "worker": tuple(PLATFORM_FLAVORS),
+    "snapshot-worker": (LINUX_PLATFORM,),
+}
+
+
+_SYSTEMS = {"linux": "linux", "darwin": "macos"}
+_MACHINES = {"x86_64": "x64", "amd64": "x64", "arm64": "arm64", "aarch64": "arm64"}
+
+
+def host_platform(system: str | None = None, machine: str | None = None) -> str:
+    """This machine in the asset naming scheme, published or not.
+
+    `linux-x64` and `macos-arm64` are the platforms a release builds for; any
+    other host still gets a name, such as `macos-x64` for Intel macOS, so a
+    refusal can say what it saw.
+    """
+    raw_system = (platform.system() if system is None else system).lower()
+    raw_machine = (platform.machine() if machine is None else machine).lower()
+    return (
+        f"{_SYSTEMS.get(raw_system, raw_system)}-"
+        f"{_MACHINES.get(raw_machine, raw_machine)}"
+    )
+
+
+def flavor_platform(flavor: str) -> str:
+    """The platform a flavor is built for."""
+    for name, flavors in PLATFORM_FLAVORS.items():
+        if flavor in flavors:
+            return name
+    raise ValueError(f"unknown flavor {flavor}")
 
 
 def asset_name(version: str, flavor: str, kind: str = "worker") -> str:
     """The release asset for one version, flavor and bundle kind."""
-    if flavor not in FLAVORS:
-        raise ValueError(f"unknown flavor {flavor}")
+    platform = flavor_platform(flavor)
     if kind not in KINDS:
         raise ValueError(f"unknown bundle kind {kind}")
-    return f"unridden-{kind}-{version}-{PLATFORM}-{flavor}.tar.gz"
+    if platform not in KIND_PLATFORMS[kind]:
+        raise ValueError(f"{kind} bundles are not built for {platform}")
+    return f"unridden-{kind}-{version}-{platform}-{flavor}.tar.gz"
+
+
+def library_path_variable(system: str | None = None) -> str:
+    """The loader variable that puts a directory ahead of the binary's run path.
+
+    dyld reads `DYLD_LIBRARY_PATH` where ld.so reads `LD_LIBRARY_PATH`; both
+    are searched before the stale build-tree run paths the llama.cpp libraries
+    carry, which is what keeps their transitive loads inside the bundle.
+    """
+    return (
+        "DYLD_LIBRARY_PATH"
+        if (sys.platform if system is None else system) == "darwin"
+        else "LD_LIBRARY_PATH"
+    )
+
+
+def runtime_environment(
+    environment: dict[str, str], runtime_dir: Path, system: str | None = None
+) -> dict[str, str]:
+    """A copy of `environment` that resolves libraries from `runtime_dir` first."""
+    variable = library_path_variable(system)
+    current = environment.get(variable)
+    updated = dict(environment)
+    updated[variable] = f"{runtime_dir}:{current}" if current else str(runtime_dir)
+    return updated
 
 
 def bundle_executable(directory: Path, executable: Path) -> Path:
@@ -115,6 +188,52 @@ def read_manifest(manifest_path: Path) -> dict[str, Any]:
     return manifest
 
 
+def digest(path: Path) -> str:
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def bundle_digest(checksums: dict[str, str]) -> str:
+    """One digest over the whole runtime inventory, as the manifest records it."""
+    encoded = json.dumps(checksums, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def verify(directory: Path) -> dict[str, Any]:
+    """Re-hash a bundle against its own manifest, without a model or a worker.
+
+    The same file checks the API runs at startup, minus the model: the
+    executable, every runtime library and the inventory digest over them.
+    """
+    directory = directory.resolve()
+    manifest_path = directory / MANIFEST_NAME
+    manifest = read_manifest(manifest_path)
+    if manifest_schema_version(manifest) != MANIFEST_SCHEMA_VERSION:
+        raise ValueError("only a relocatable manifest can be verified")
+    executable, runtime_dir = resolve_manifest_paths(manifest, manifest_path)
+    bundle_executable(directory, executable)
+    if not executable.is_file():
+        raise ValueError(f"bundle is missing {executable.relative_to(directory)}")
+    if digest(executable) != manifest.get("executable_sha256"):
+        raise ValueError("executable hash differs from manifest")
+    checksums = manifest.get("runtime_sha256")
+    if not runtime_dir.is_dir() or not isinstance(checksums, dict) or not checksums:
+        raise ValueError("manifest runtime inventory is incomplete")
+    typed: dict[str, str] = {}
+    for name, checksum in checksums.items():
+        if not isinstance(name, str) or not isinstance(checksum, str):
+            raise TypeError("manifest runtime checksum is invalid")
+        typed[name] = checksum
+        library = runtime_dir / name
+        if not library.is_file():
+            raise ValueError(f"runtime is missing {name}")
+        if digest(library) != checksum:
+            raise ValueError(f"runtime hash differs for {name}")
+    if bundle_digest(typed) != manifest.get("runtime_bundle_sha256"):
+        raise ValueError("runtime bundle hash differs from manifest")
+    return manifest
+
+
 def pack(directory: Path, archive: Path) -> Path:
     """Archive a bundle so that extracting it recreates the same directory.
 
@@ -172,12 +291,30 @@ def main() -> None:
     unpacker = commands.add_parser("unpack", help="extract a bundle archive")
     unpacker.add_argument("--archive", type=Path, required=True)
     unpacker.add_argument("--output", type=Path, required=True)
+    verifier = commands.add_parser(
+        "verify", help="re-hash a bundle against its manifest"
+    )
+    verifier.add_argument("--directory", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "pack":
             print(pack(args.directory, args.output))
-        else:
+        elif args.command == "unpack":
             print(unpack(args.archive, args.output))
+        else:
+            manifest = verify(args.directory)
+            print(
+                json.dumps(
+                    {
+                        "directory": str(args.directory),
+                        "backend": manifest.get("backend"),
+                        "platform": manifest.get("platform"),
+                        "llama_revision": manifest.get("llama_revision"),
+                        "runtime_bundle_sha256": manifest.get("runtime_bundle_sha256"),
+                    },
+                    indent=2,
+                )
+            )
     except (OSError, TypeError, ValueError, tarfile.TarError) as error:
         parser.error(str(error))
 

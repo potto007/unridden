@@ -9,7 +9,6 @@ unpacks to, so a build here and a `worker fetch` are interchangeable installs.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import logging
 import shutil
@@ -18,10 +17,13 @@ from pathlib import Path
 from typing import Any
 
 from unridden.api.native.bundle import (
+    LINUX_PLATFORM,
     MANIFEST_NAME,
     MANIFEST_SCHEMA_VERSION,
     RUNTIME_RELATIVE,
     WORKER_RELATIVE,
+    bundle_digest,
+    digest,
 )
 
 # The llama.cpp release this project is tested against. The tag is what a reader
@@ -44,16 +46,6 @@ UNTESTED_REVISION_WARNING = (
     "measurements were taken on the tested revision and may not reproduce"
 )
 Row = dict[str, Any]
-
-
-def digest(path: Path) -> str:
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
-
-
-def bundle_digest(checksums: dict[str, str]) -> str:
-    encoded = json.dumps(checksums, sort_keys=True, separators=(",", ":")).encode()
-    return hashlib.sha256(encoded).hexdigest()
 
 
 def is_tested_revision(revision: str) -> bool:
@@ -106,8 +98,10 @@ def stage_runtime(
 
     The unversioned `libfoo.so` symlinks come along: `ggml_backend_load_best`
     finds a backend through them, and the worker's DT_NEEDED entries name the
-    `libfoo.so.N` links. Hashing after the copy means the manifest vouches for
-    the files that ship, not for the ones they were copied from.
+    `libfoo.so.N` links. On macOS the links are `libfoo.dylib` and
+    `libfoo.N.dylib`, the latter being what each `@rpath` install name says.
+    Hashing after the copy means the manifest vouches for the files that ship,
+    not for the ones they were copied from.
     """
     shutil.copytree(libraries, destination, symlinks=True)
     for name, checksum in checksums.items():
@@ -125,6 +119,16 @@ def build(base: Path, output: Path) -> Row:
         raise ValueError("Build output exists; choose a new directory")
     base_manifest, headers, libraries = validate_base(base)
     source = Path(__file__).parent.resolve()
+    configure_options = [
+        f"-DLLAMA_SOURCE={headers}",
+        f"-DLLAMA_BUILD={base / 'runtime'}",
+        "-DCMAKE_BUILD_TYPE=Release",
+    ]
+    # The worker links the base's dylibs, so it targets the macOS release they
+    # were built for; a newer target would make it the stricter of the two.
+    deployment_target = base_manifest.get("macos_deployment_target")
+    if isinstance(deployment_target, str) and deployment_target:
+        configure_options.append(f"-DCMAKE_OSX_DEPLOYMENT_TARGET={deployment_target}")
     # CMake's scratch tree records absolute paths and object files, so it is
     # kept out of the bundle and removed once the binary has been copied in.
     # A failed build raises before that and leaves it in place to look at.
@@ -136,9 +140,7 @@ def build(base: Path, output: Path) -> Row:
             str(source),
             "-B",
             str(cmake_dir),
-            f"-DLLAMA_SOURCE={headers}",
-            f"-DLLAMA_BUILD={base / 'runtime'}",
-            "-DCMAKE_BUILD_TYPE=Release",
+            *configure_options,
         ],
         check=True,
     )
@@ -166,6 +168,7 @@ def build(base: Path, output: Path) -> Row:
     sha_source = sha256_helper(headers)
     sha_header = sha_source.with_suffix(".h")
     revision = str(base_manifest["llama_revision"])
+    cuda = bool(base_manifest.get("cuda", False))
     manifest: Row = {
         "schema_version": MANIFEST_SCHEMA_VERSION,
         # Provenance of the base this worker is linked against. `llama_ref` is
@@ -179,7 +182,12 @@ def build(base: Path, output: Path) -> Row:
         # machine that built this, and a bundle must carry no such path. Its
         # manifest hash is the provenance that survives relocation.
         "base_build_json_sha256": digest(base / "build.json"),
-        "cuda": bool(base_manifest.get("cuda", False)),
+        # A base from before macOS bundles names no platform or backend, and
+        # was always a Linux CUDA or CPU build.
+        "platform": str(base_manifest.get("platform", LINUX_PLATFORM)),
+        "backend": str(base_manifest.get("backend", "cuda" if cuda else "cpu")),
+        "macos_deployment_target": deployment_target,
+        "cuda": cuda,
         "cuda_architectures": base_manifest.get("cuda_architectures"),
         "cuda_redistributables": base_manifest.get("cuda_redistributables", []),
         # Both paths are relative to this manifest, which is what lets the

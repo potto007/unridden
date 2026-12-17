@@ -23,6 +23,12 @@ links (`libcudart`, `libcublas`, `libcublasLt`) into `runtime/bin` and hashes
 them with the rest, so a machine with only the NVIDIA driver can run the
 result. `--no-cuda-redist` skips that.
 
+`--metal` builds on Apple Silicon macOS instead (ADR 0013): the Metal and
+Accelerate BLAS backends, with the Metal shader source embedded in
+`libggml-metal`, so the runtime needs no `.metal` or `.metallib` beside it.
+OpenMP is off, since Apple clang has no OpenMP runtime and a Homebrew
+`libomp` would otherwise become a dependency of the published libraries.
+
 Nothing here is redistributed with this project: llama.cpp (MIT) is fetched
 from its own repository at build time, and the CUDA libraries come from the
 CUDA toolkit already installed on the build machine, under NVIDIA's terms.
@@ -31,6 +37,8 @@ Example:
 
     python scripts/unridden/build_base_runtime.py --out build/llama-base \\
         --cuda --cuda-architectures 120
+
+    python scripts/unridden/build_base_runtime.py --out build/llama-base --metal
 
 The compile is capped at four parallel jobs. Raising it on a small machine is
 how an unattended build turns into an out-of-memory crash, so `--jobs` refuses
@@ -59,6 +67,7 @@ from unridden.api.native.build import (
     is_tested_revision,
     sha256_helper,
 )
+from unridden.api.native.bundle import MACOS_MINIMUM, MACOS_PLATFORM, host_platform
 
 UPSTREAM_REPOSITORY = "https://github.com/ggml-org/llama.cpp.git"
 MAX_JOBS = 4
@@ -67,6 +76,11 @@ MAX_JOBS = 4
 # build failure here rather than a link failure in the worker.
 CPU_LIBRARIES = ("llama", "llama-common", "ggml", "ggml-base", "ggml-cpu")
 CUDA_LIBRARY = "ggml-cuda"
+METAL_LIBRARIES = ("ggml-metal", "ggml-blas")
+BACKENDS = ("cpu", "cuda", "metal")
+MACOS_DEPLOYMENT_TARGET = MACOS_MINIMUM
+# Where a macOS library may point outside the bundle: the OS itself.
+MACOS_SYSTEM_PREFIXES = ("/usr/lib/", "/System/Library/")
 
 # The CUDA runtime libraries `libggml-cuda.so` links. Copying them next to it,
 # the way llama.cpp's own `cudart-*` release tarballs do, means a user needs
@@ -191,6 +205,25 @@ def apply_patches(headers: Path, patches: list[Path]) -> dict[str, str]:
     return applied
 
 
+def backend_libraries(backend: str) -> tuple[str, ...]:
+    if backend == "cuda":
+        return (*CPU_LIBRARIES, CUDA_LIBRARY)
+    if backend == "metal":
+        return (*CPU_LIBRARIES, *METAL_LIBRARIES)
+    return CPU_LIBRARIES
+
+
+def check_backend_host(backend: str, host: str) -> None:
+    """Refuse a backend this machine cannot build, before anything is fetched."""
+    if backend == "metal" and host != MACOS_PLATFORM:
+        raise ValueError(
+            f"--metal builds on Apple Silicon macOS ({MACOS_PLATFORM}); "
+            f"this machine is {host}"
+        )
+    if backend == "cuda" and host.startswith("macos-"):
+        raise ValueError("--cuda does not build on macOS; use --metal")
+
+
 def configure(
     headers: Path,
     runtime: Path,
@@ -198,6 +231,8 @@ def configure(
     cuda: bool,
     cuda_architectures: str | None,
     native: bool,
+    metal: bool = False,
+    macos_deployment_target: str | None = None,
 ) -> list[str]:
     options = [
         "-DCMAKE_BUILD_TYPE=Release",
@@ -221,6 +256,19 @@ def configure(
         # it installed.
         "-DGGML_CUDA_NCCL=OFF",
     ]
+    if macos_deployment_target is not None:
+        options += [
+            f"-DGGML_METAL={'ON' if metal else 'OFF'}",
+            f"-DGGML_BLAS={'ON' if metal else 'OFF'}",
+            "-DGGML_OPENMP=OFF",
+            f"-DCMAKE_OSX_DEPLOYMENT_TARGET={macos_deployment_target}",
+        ]
+        if metal:
+            options += [
+                "-DGGML_METAL_EMBED_LIBRARY=ON",
+                "-DGGML_BLAS_VENDOR=Apple",
+                "-DCMAKE_OSX_ARCHITECTURES=arm64",
+            ]
     if not native:
         # -march=native bakes the build machine's CPU into the libraries, which
         # is right for a local build and wrong for anything published.
@@ -231,10 +279,8 @@ def configure(
     return options
 
 
-def compile_libraries(runtime: Path, *, cuda: bool, jobs: int) -> None:
-    targets = [*CPU_LIBRARIES]
-    if cuda:
-        targets.append(CUDA_LIBRARY)
+def compile_libraries(runtime: Path, *, backend: str, jobs: int) -> None:
+    targets = backend_libraries(backend)
     run(["cmake", "--build", str(runtime), "--target", *targets, "-j", str(jobs)])
 
 
@@ -283,16 +329,51 @@ def stage_cuda_redistributables(libraries: Path) -> list[str]:
     return sorted(staged)
 
 
-def inventory(
-    libraries: Path, *, cuda: bool, redistributables: list[str]
-) -> dict[str, str]:
-    """Hash the real library file behind each unversioned `lib<name>.so` link."""
-    names = [*CPU_LIBRARIES]
-    if cuda:
-        names.append(CUDA_LIBRARY)
-    checksums: dict[str, str] = {}
+def macos_dependencies(library: Path) -> list[str]:
+    """The install names `otool -L` reports one Mach-O file depends on."""
+    report = subprocess.run(
+        ["otool", "-L", str(library)], capture_output=True, text=True, check=True
+    )
+    return [
+        line.strip().split(" (")[0]
+        for line in report.stdout.splitlines()[1:]
+        if line.startswith(("\t", " "))
+    ]
+
+
+def check_macos_dependencies(libraries: Path, names: list[str]) -> None:
+    """Every library resolves inside the runtime directory or from the OS.
+
+    An absolute path anywhere else, such as Homebrew's `libomp`, is a library
+    the user would have to install, and an `@rpath` name with no file behind
+    it in the runtime would only resolve on the builder, so both fail here.
+    """
+    root = libraries.resolve()
     for name in names:
-        link = libraries / f"lib{name}.so"
+        for dependency in macos_dependencies(libraries / name):
+            if dependency.startswith(("@rpath/", "@loader_path/")):
+                target = libraries / dependency.split("/", 1)[1]
+                if not target.is_file() or not target.resolve().is_relative_to(root):
+                    raise ValueError(
+                        f"{name} depends on {dependency}, which is not in the runtime"
+                    )
+                continue
+            if dependency.startswith(MACOS_SYSTEM_PREFIXES):
+                continue
+            raise ValueError(f"{name} depends on {dependency}, outside the runtime")
+
+
+def inventory(
+    libraries: Path,
+    *,
+    backend: str,
+    redistributables: list[str],
+    suffix: str = ".so",
+) -> dict[str, str]:
+    """Hash the real library file behind each unversioned `lib<name>` link."""
+    checksums: dict[str, str] = {}
+    for name in backend_libraries(backend):
+        link = libraries / f"lib{name}{suffix}"
         if not link.exists():
             raise FileNotFoundError(link)
         resolved = link.resolve()
@@ -311,16 +392,29 @@ def build(
     repository: str,
     cuda: bool,
     cuda_architectures: str | None,
-    native: bool,
+    native: bool | None,
     cuda_redistributables: bool,
     jobs: int,
     keep_checkout: bool,
     patches: list[Path] | None = None,
+    metal: bool = False,
+    host: str | None = None,
 ) -> dict[str, Any]:
     if out.exists():
         raise ValueError("Output directory exists; choose a new one")
     if not 1 <= jobs <= MAX_JOBS:
         raise ValueError(f"--jobs must be between 1 and {MAX_JOBS}")
+    if cuda and metal:
+        raise ValueError("--cuda and --metal are separate builds; pick one")
+    backend = "cuda" if cuda else "metal" if metal else "cpu"
+    platform = host_platform() if host is None else host
+    check_backend_host(backend, platform)
+    macos = platform.startswith("macos-")
+    deployment_target = MACOS_DEPLOYMENT_TARGET if macos else None
+    # A Metal runtime exists to be shipped, so it is never tuned to the
+    # builder's CPU unless asked; the Linux backends keep their old default.
+    if native is None:
+        native = not metal
     out.mkdir(parents=True)
     checkout: Path | None = None
     if llama_source is None:
@@ -343,8 +437,10 @@ def build(
         cuda=cuda,
         cuda_architectures=cuda_architectures,
         native=native,
+        metal=metal,
+        macos_deployment_target=deployment_target,
     )
-    compile_libraries(runtime, cuda=cuda, jobs=jobs)
+    compile_libraries(runtime, backend=backend, jobs=jobs)
 
     libraries = runtime / "bin"
     if not libraries.is_dir():
@@ -352,7 +448,14 @@ def build(
     staged: list[str] = []
     if cuda and cuda_redistributables:
         staged = stage_cuda_redistributables(libraries)
-    checksums = inventory(libraries, cuda=cuda, redistributables=staged)
+    checksums = inventory(
+        libraries,
+        backend=backend,
+        redistributables=staged,
+        suffix=".dylib" if macos else ".so",
+    )
+    if macos:
+        check_macos_dependencies(libraries, sorted(checksums))
 
     if checkout is not None and not keep_checkout:
         shutil.rmtree(checkout)
@@ -368,12 +471,15 @@ def build(
         "llama_repository": repository if llama_source is None else str(source),
         "runtime_dir": str(libraries),
         "runtime_sha256": checksums,
+        "platform": platform,
+        "backend": backend,
+        "macos_deployment_target": deployment_target,
         "cuda": cuda,
         "cuda_architectures": cuda_architectures,
         "cuda_redistributables": staged,
         "ggml_native": native,
         # Kept for readers that expect the older field name.
-        "cpu_only": not cuda,
+        "cpu_only": backend == "cpu",
         "cmake_options": options,
         # Recorded source patches applied on top of the revision, by sha256.
         # Empty for a stock base.
@@ -416,6 +522,13 @@ def main() -> None:
         help="build the CUDA backend as well; needs a CUDA toolkit",
     )
     parser.add_argument(
+        "--metal",
+        action="store_true",
+        help="build the Metal and Accelerate backends, with the Metal shaders "
+        "embedded; Apple Silicon macOS only. Implies --no-native unless "
+        "--native is given",
+    )
+    parser.add_argument(
         "--cuda-architectures",
         default=None,
         help="value for CMAKE_CUDA_ARCHITECTURES, for example 120 for an "
@@ -428,9 +541,16 @@ def main() -> None:
         "--no-native",
         dest="native",
         action="store_false",
+        default=None,
         help="pass GGML_NATIVE=OFF, so the libraries carry no -march=native "
         "from the build machine. Required for anything published; a local "
         "build for one machine can leave it on",
+    )
+    parser.add_argument(
+        "--native",
+        dest="native",
+        action="store_true",
+        help="leave GGML_NATIVE on; the default except with --metal",
     )
     parser.add_argument(
         "--no-cuda-redist",
@@ -476,6 +596,7 @@ def main() -> None:
             jobs=args.jobs,
             keep_checkout=args.keep_checkout,
             patches=args.patches,
+            metal=args.metal,
         )
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.error(str(error))

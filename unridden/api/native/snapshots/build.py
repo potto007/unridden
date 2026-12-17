@@ -25,13 +25,16 @@ from unridden.api.native.build import (
     TESTED_LLAMA_REVISION,
     TESTED_LLAMA_TAG,
     Row,
-    bundle_digest,
-    digest,
     sha256_helper,
     stage_runtime,
     validate_base,
 )
-from unridden.api.native.bundle import MANIFEST_NAME, RUNTIME_RELATIVE
+from unridden.api.native.bundle import (
+    MANIFEST_NAME,
+    RUNTIME_RELATIVE,
+    bundle_digest,
+    digest,
+)
 
 PATCH_NAME = "gemma4-layer-range.patch"
 BINARY_NAME = "unridden-snapshot-worker"

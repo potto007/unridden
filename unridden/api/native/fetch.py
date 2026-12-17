@@ -14,9 +14,13 @@ What this replaces is the compiler, not the verification.
 from __future__ import annotations
 
 import argparse
+import ctypes
+import errno
 import hashlib
 import json
 import logging
+import os
+import platform
 import re
 import shutil
 import subprocess
@@ -27,13 +31,22 @@ import urllib.request
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as installed_version
 from pathlib import Path
+from typing import Any
 
 from unridden.api.native.build import TESTED_LLAMA_REVISION, TESTED_LLAMA_TAG
 from unridden.api.native.bundle import (
+    FLAVOR_BACKENDS,
     FLAVORS,
+    KIND_PLATFORMS,
     KINDS,
+    LINUX_PLATFORM,
+    MACOS_MINIMUM,
+    MACOS_PLATFORM,
     MANIFEST_NAME,
+    PLATFORM_FLAVORS,
     asset_name,
+    flavor_platform,
+    host_platform,
     read_manifest,
     unpack,
 )
@@ -85,8 +98,43 @@ def _driver_version() -> tuple[int, ...] | None:
     return tuple(int(part) for part in parts)
 
 
-def detect_flavor() -> tuple[str, str]:
-    """Pick a flavor from the installed driver, and say why."""
+def _version(text: str) -> tuple[int, ...]:
+    parts = text.split(".")
+    return tuple(int(part) for part in parts) if all(p.isdigit() for p in parts) else ()
+
+
+def _macos_version() -> tuple[int, ...]:
+    return _version(platform.mac_ver()[0])
+
+
+def supported_platform(host: str | None = None) -> str:
+    """This machine's release platform, or a refusal that says what it saw."""
+    name = host_platform() if host is None else host
+    if name == MACOS_PLATFORM:
+        running = _macos_version()
+        if running and running < _version(MACOS_MINIMUM):
+            raise FetchError(
+                f"the Metal bundle needs macOS {MACOS_MINIMUM} or newer; this Mac "
+                f"runs {'.'.join(str(part) for part in running)}"
+            )
+    if name in PLATFORM_FLAVORS:
+        return name
+    if name == "macos-x64":
+        raise FetchError(
+            "Intel macOS is not supported: the macOS bundle is built for Apple "
+            f"Silicon ({MACOS_PLATFORM}) only. Under Rosetta, run an arm64 Python"
+        )
+    published = ", ".join(PLATFORM_FLAVORS)
+    raise FetchError(
+        f"no worker bundle is published for {name}; releases cover "
+        f"{published}. Build the worker from source instead"
+    )
+
+
+def detect_flavor(host: str = LINUX_PLATFORM) -> tuple[str, str]:
+    """Pick a flavor for this platform, from the installed driver on Linux."""
+    if host == MACOS_PLATFORM:
+        return "metal", "Apple Silicon macOS runs the Metal build"
     driver = _driver_version()
     if driver is None:
         return "cpu", "no usable nvidia-smi, so no GPU is assumed"
@@ -173,6 +221,109 @@ def verify_attestation(archive: Path, repository: str, *, required: bool) -> boo
     return False
 
 
+def check_bundle(
+    manifest: dict[str, Any], *, name: str, kind: str, flavor: str
+) -> None:
+    """The unpacked manifest describes the bundle its asset name promised.
+
+    A manifest from before macOS bundles names no platform or backend and is
+    a Linux CUDA or CPU build, which is how it is read here.
+    """
+    expected = {
+        "platform": flavor_platform(flavor),
+        "backend": FLAVOR_BACKENDS[flavor],
+        "executable": str(KINDS[kind]),
+    }
+    found = {
+        "platform": manifest.get("platform", LINUX_PLATFORM),
+        "backend": manifest.get(
+            "backend", "cuda" if manifest.get("cuda", False) else "cpu"
+        ),
+        "executable": manifest.get("executable"),
+    }
+    for field, value in expected.items():
+        if found[field] != value:
+            raise FetchError(
+                f"{name} holds a bundle with {field} {found[field]!r}, not {value!r}"
+            )
+    if flavor.startswith("cuda"):
+        wanted = flavor.removeprefix("cuda")
+        libraries = manifest.get("runtime_sha256")
+        majors = {
+            library.removeprefix("libcudart.so.").split(".")[0]
+            for library in (libraries if isinstance(libraries, dict) else {})
+            if library.startswith("libcudart.so.")
+        }
+        if majors != {wanted}:
+            found_majors = ", ".join(sorted(majors)) or "none"
+            raise FetchError(
+                f"{name} must carry libcudart.so.{wanted} and no other CUDA "
+                f"runtime; it carries major {found_majors}"
+            )
+
+
+AT_FDCWD = -100
+RENAME_NOREPLACE = 1
+RENAME_EXCL = 0x4
+NOT_SUPPORTED = {errno.EINVAL, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}
+
+
+def _rename_noreplace(source: Path, target: Path) -> None:
+    """Rename `source` to `target` in one step that never replaces `target`.
+
+    `renameat2(RENAME_NOREPLACE)` on Linux and `renamex_np(RENAME_EXCL)` on
+    macOS make the existence check and the rename one kernel operation, so
+    the target is either absent and then complete, or left as it was. A
+    filesystem or platform without either is refused rather than raced.
+    """
+    old, new = os.fsencode(source), os.fsencode(target)
+    if b"\0" in old or b"\0" in new:
+        raise ValueError("embedded null byte")
+    libc = ctypes.CDLL(None, use_errno=True)
+    result: int | None = None
+    if sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+        result = libc.renamex_np(old, new, RENAME_EXCL)
+    elif sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+        result = libc.renameat2(AT_FDCWD, old, AT_FDCWD, new, RENAME_NOREPLACE)
+    if result == 0:
+        return
+    code = errno.ENOSYS if result is None else ctypes.get_errno()
+    if code in NOT_SUPPORTED:
+        raise FetchError(
+            f"{target.parent} cannot take a rename that refuses to replace "
+            "(renameat2 or renamex_np), so the install could not be made safely; "
+            "fetch with --output on a local disk and move the directory"
+        )
+    raise OSError(code, os.strerror(code), str(target))
+
+
+def install(archive: Path, output: Path, *, name: str, kind: str, flavor: str) -> None:
+    """Unpack beside `output`, check it, then move it into place.
+
+    The bundle is staged in a private sibling directory and published with
+    one rename that refuses to replace anything at `output`, so `output` is
+    either absent or a complete, checked bundle. A failure removes only the
+    staging directory.
+    """
+    output.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".unridden-fetch-", dir=output.parent))
+    try:
+        staged = unpack(archive, staging / "bundle")
+        check_bundle(
+            read_manifest(staged / MANIFEST_NAME), name=name, kind=kind, flavor=flavor
+        )
+        try:
+            _rename_noreplace(staged, output)
+        except FileExistsError as error:
+            raise FetchError("output exists; choose a new directory") from error
+        except OSError as error:
+            raise FetchError(
+                f"could not move the bundle to {output}: {error}"
+            ) from error
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
 def fetch(
     *,
     output: Path,
@@ -184,13 +335,24 @@ def fetch(
 ) -> dict[str, object]:
     if output.exists():
         raise FetchError("output exists; choose a new directory")
+    if kind not in KINDS:
+        raise FetchError(f"unknown bundle kind {kind}")
+    host = supported_platform()
+    if host not in KIND_PLATFORMS[kind]:
+        raise FetchError(
+            f"{kind} bundles are published for "
+            f"{', '.join(KIND_PLATFORMS[kind])} only; this machine is {host}"
+        )
     if flavor is None:
-        flavor, reason = detect_flavor()
+        flavor, reason = detect_flavor(host)
         print(f"flavor: {flavor} ({reason})")
     elif flavor not in FLAVORS:
         raise FetchError(f"unknown flavor {flavor}")
-    if kind not in KINDS:
-        raise FetchError(f"unknown bundle kind {kind}")
+    elif flavor_platform(flavor) != host:
+        raise FetchError(
+            f"flavor {flavor} is built for {flavor_platform(flavor)}; "
+            f"this machine is {host}"
+        )
     tag = release_tag(requested_version)
     name = asset_name(tag.removeprefix("v"), flavor, kind)
     base = f"https://github.com/{repository}/releases/download/{tag}"
@@ -212,13 +374,7 @@ def fetch(
                 f"{name} hashes to {actual}, not the {expected} {CHECKSUM_FILE} records"
             )
         attested = verify_attestation(archive, repository, required=require_attestation)
-        try:
-            unpack(archive, output)
-        except Exception:
-            # An install is all or nothing: a half-extracted directory would
-            # otherwise fail the "must not already exist" rule on the retry.
-            shutil.rmtree(output, ignore_errors=True)
-            raise
+        install(archive, output, name=name, kind=kind, flavor=flavor)
 
     manifest = read_manifest(output / MANIFEST_NAME)
     revision = str(manifest.get("llama_revision", ""))
@@ -257,14 +413,16 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         choices=tuple(KINDS),
         default="worker",
         help="which bundle to install. snapshot-worker serves the experimental /v2 "
-        "snapshot routes and links a patched llama.cpp (ADR 0006). Default worker",
+        "snapshot routes and links a patched llama.cpp (ADR 0006); it is "
+        "published for Linux only. Default worker",
     )
     parser.add_argument(
         "--flavor",
         choices=FLAVORS,
         default=None,
-        help="which build to install. Default: chosen from the NVIDIA driver "
-        "nvidia-smi reports, or cpu when there is none",
+        help="which build to install. Default: metal on Apple Silicon macOS; "
+        "on Linux, chosen from the NVIDIA driver nvidia-smi reports, or cpu when "
+        "there is none",
     )
     parser.add_argument(
         "--version",

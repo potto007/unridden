@@ -22,11 +22,15 @@ from typing import Any, NamedTuple, Protocol
 from pydantic import BaseModel, ValidationError
 
 from unridden.api.native.build import (
-    bundle_digest,
-    digest,
     is_tested_revision,
 )
-from unridden.api.native.bundle import read_manifest, resolve_manifest_paths
+from unridden.api.native.bundle import (
+    bundle_digest,
+    digest,
+    read_manifest,
+    resolve_manifest_paths,
+    runtime_environment,
+)
 from unridden.api.native_backend import worker_line_level
 from unridden.api.snapshots.errors import (
     CapabilityUnavailable,
@@ -347,13 +351,7 @@ class SnapshotNativeBackend:
                 command.extend(["--profile", self.snapshot_profile])
             if self.tuned_lens_path is not None:
                 command.extend(["--tuned-lens", str(self.tuned_lens_path)])
-            environment = os.environ.copy()
-            library_path = environment.get("LD_LIBRARY_PATH")
-            environment["LD_LIBRARY_PATH"] = (
-                f"{installed.runtime_dir}:{library_path}"
-                if library_path
-                else str(installed.runtime_dir)
-            )
+            environment = runtime_environment(dict(os.environ), installed.runtime_dir)
             self._process = await asyncio.create_subprocess_exec(
                 *command,
                 stdin=asyncio.subprocess.PIPE,
