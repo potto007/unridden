@@ -12,11 +12,16 @@ from typing import Any
 import httpx
 import pytest
 
-from unridden.api.app import ApiConfig, create_app
+from unridden.api.app import ApiConfig, ApiService, create_app
 from unridden.api.backend import BackendRequestError
 from unridden.api.compiler import CompiledBatch
 from unridden.api.native.build import TESTED_LLAMA_REVISION
-from unridden.api.schema import BackendProfile, WorkerBatchResult
+from unridden.api.schema import (
+    QWEN4_MODEL_ID,
+    BackendProfile,
+    DecisionRequest,
+    WorkerBatchResult,
+)
 
 PROFILE = BackendProfile(
     model_id="local-gemma-unridden-v1",
@@ -41,7 +46,8 @@ PROFILE = BackendProfile(
 
 
 class DeterministicBackend:
-    def __init__(self) -> None:
+    def __init__(self, profile: BackendProfile = PROFILE) -> None:
+        self._start_profile = profile
         self.profile: BackendProfile | None = None
         self.ready = False
         self.started = 0
@@ -54,9 +60,9 @@ class DeterministicBackend:
 
     async def start(self) -> BackendProfile:
         self.started += 1
-        self.profile = PROFILE
+        self.profile = self._start_profile
         self.ready = True
-        return PROFILE
+        return self._start_profile
 
     async def close(self) -> None:
         self.closed += 1
@@ -454,3 +460,76 @@ async def test_media_type_matching_ignores_case() -> None:
         )
 
     assert response.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_qwen4_routes_health_models_and_decisions_use_active_model_id() -> None:
+    qwen4_profile = PROFILE.model_copy(update={"model_id": QWEN4_MODEL_ID})
+    async with client_for(DeterministicBackend(qwen4_profile)) as client:
+        health = await client.get("/health")
+        models = await client.get("/v1/models")
+        explicit_decisions = await client.post(
+            "/v1/decisions", json=REQUEST | {"model": QWEN4_MODEL_ID}
+        )
+        explicit_alias = await client.post(
+            "/v1/systemone", json=REQUEST | {"model": QWEN4_MODEL_ID}
+        )
+        omitted_decisions = await client.post("/v1/decisions", json=REQUEST)
+        omitted_alias = await client.post("/v1/systemone", json=REQUEST)
+        wrong_gemma = await client.post(
+            "/v1/decisions", json=REQUEST | {"model": "local-gemma-unridden-v1"}
+        )
+        wrong_alias = await client.post(
+            "/v1/systemone", json=REQUEST | {"model": "local-gemma-unridden-v1"}
+        )
+
+    assert health.status_code == 200
+    assert health.json() == {"status": "ok", "model": QWEN4_MODEL_ID}
+    assert models.json()["models"][0]["id"] == QWEN4_MODEL_ID
+    assert explicit_decisions.status_code == 200, explicit_decisions.text
+    assert explicit_decisions.json()["model"] == QWEN4_MODEL_ID
+    assert explicit_alias.status_code == 200, explicit_alias.text
+    assert explicit_alias.json() == explicit_decisions.json()
+    assert omitted_decisions.status_code == 200, omitted_decisions.text
+    assert omitted_decisions.json() == explicit_decisions.json()
+    assert omitted_alias.status_code == 200, omitted_alias.text
+    assert omitted_alias.json() == explicit_decisions.json()
+    assert wrong_gemma.status_code == 404
+    assert wrong_gemma.json()["error"]["code"] == "unknown_model"
+    assert wrong_alias.status_code == 404
+    assert wrong_alias.json()["error"]["code"] == "unknown_model"
+
+
+@pytest.mark.asyncio
+async def test_gemma_routes_reject_explicit_qwen4_model_id() -> None:
+    async with client_for(DeterministicBackend()) as client:
+        decisions = await client.post(
+            "/v1/decisions", json=REQUEST | {"model": QWEN4_MODEL_ID}
+        )
+        alias = await client.post(
+            "/v1/systemone", json=REQUEST | {"model": QWEN4_MODEL_ID}
+        )
+
+    assert decisions.status_code == 404
+    assert decisions.json()["error"]["code"] == "unknown_model"
+    assert alias.status_code == 404
+    assert alias.json()["error"]["code"] == "unknown_model"
+
+
+@pytest.mark.asyncio
+async def test_api_service_resolves_omitted_model_for_active_backend() -> None:
+    qwen4_profile = PROFILE.model_copy(update={"model_id": QWEN4_MODEL_ID})
+    service = ApiService(DeterministicBackend(qwen4_profile), ApiConfig())
+    await service.start()
+    try:
+        omitted = DecisionRequest.model_validate(REQUEST)
+        response = await service.evaluate(omitted, diagnostics=False)
+        assert response.model == QWEN4_MODEL_ID
+
+        wrong = DecisionRequest.model_validate(
+            REQUEST | {"model": "local-gemma-unridden-v1"}
+        )
+        with pytest.raises(ValueError, match="unknown model"):
+            await service.evaluate(wrong, diagnostics=False)
+    finally:
+        await service.close()
