@@ -39,7 +39,7 @@ def _fake_install(
         """#!/usr/bin/env python3
 import argparse, hashlib, json, os, sys, time
 p=argparse.ArgumentParser()
-p.add_argument('--model'); p.add_argument('--model-sha256')
+p.add_argument('--model'); p.add_argument('--shard'); p.add_argument('--model-sha256')
 p.add_argument('--runtime-sha256'); p.add_argument('--runtime-dir', required=True)
 p.add_argument('--context', type=int)
 p.add_argument('--batch', type=int); p.add_argument('--ubatch', type=int)
@@ -50,9 +50,11 @@ p.add_argument('--batched-context', type=int, default=0)
 a=p.parse_args()
 # The real worker dlopens its backends from here, so a wrong path is fatal.
 if not os.path.isdir(a.runtime_dir): sys.exit('runtime-dir is not a directory')
+if a.shard and not os.path.isfile(a.shard): sys.exit('shard is not a file')
 labels=['A','B','C']; token_ids=[11,12,13]
+model_id='local-qwen4-unridden-v1' if a.shard else 'local-gemma-unridden-v1'
 print(json.dumps({'type':'hello','protocol_version':3,
- 'model_id':'local-gemma-unridden-v1','model_name':'fixture',
+ 'model_id':model_id,'model_name':'fixture',
  'model_sha256':a.model_sha256,'runtime_sha256':a.runtime_sha256,
  'labels':labels,'label_token_ids':token_ids,'context_size':a.context,
  'batch_size':a.batch,'ubatch_size':a.ubatch,'threads':a.threads,
@@ -137,6 +139,7 @@ for line in sys.stdin:
 def _batch(profile: BackendProfile) -> CompiledBatch:
     request = DecisionRequest.model_validate(
         {
+            "model": profile.model_id,
             "state": "x",
             "questions": {
                 "q": {
@@ -489,3 +492,44 @@ async def test_internal_preflight_disagreement_is_not_a_client_error(
     await backend.close()
 
     assert still_ready is True
+
+
+@pytest.mark.asyncio
+async def test_shard_forwards_to_worker_and_accepts_qwen4_model_id(
+    tmp_path: Path,
+) -> None:
+    worker, model, manifest = _fake_install(tmp_path)
+    shard = tmp_path / "engram.gguf_file"
+    shard.write_bytes(b"engram-fixture")
+    backend = NativeBackend(
+        worker_path=worker,
+        model_path=model,
+        shard_path=shard,
+        manifest_path=manifest,
+        startup_timeout=2.0,
+    )
+
+    profile = await backend.start()
+    result = await backend.evaluate(_batch(profile), timeout=2.0)
+    await backend.close()
+
+    assert profile.model_id == "local-qwen4-unridden-v1"
+    assert result.questions[0].id == "q"
+
+
+@pytest.mark.asyncio
+async def test_missing_shard_is_refused_before_launch(tmp_path: Path) -> None:
+    worker, model, manifest = _fake_install(tmp_path)
+    backend = NativeBackend(
+        worker_path=worker,
+        model_path=model,
+        shard_path=tmp_path / "missing.gguf_file",
+        manifest_path=manifest,
+        startup_timeout=2.0,
+    )
+
+    with pytest.raises(BackendUnavailableError):
+        await backend.start()
+
+    assert backend.pid is None
+    assert backend.ready is False

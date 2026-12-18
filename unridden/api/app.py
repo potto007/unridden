@@ -76,6 +76,8 @@ class ApiConfig:
     # Relative defaults for a checkout-local layout. Download the GGUF yourself
     # and either place it here or pass an explicit path.
     model_path: Path = Path("models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf")
+    # Optional secondary GGUF shard (for example Qwen4's CPU-mmap'd engram/PLE shard).
+    shard_path: Path | None = None
     worker_path: Path = Path("build/api-worker/build/unridden-worker")
     manifest_path: Path = Path("build/api-worker/build.json")
     # Optional model pin. Set it to your GGUF's sha256 and startup refuses any
@@ -297,6 +299,7 @@ def _default_backend(config: ApiConfig) -> Backend:
 
     return NativeBackend(
         model_path=config.model_path,
+        shard_path=config.shard_path,
         worker_path=config.worker_path,
         manifest_path=config.manifest_path,
         gpu=config.gpu,

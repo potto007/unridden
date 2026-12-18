@@ -70,7 +70,7 @@ target_include_directories(unridden-worker SYSTEM PRIVATE
     "${SHA256_ROOT}")
 target_link_libraries(unridden-worker PRIVATE
     ${LIB_llama-common} ${LIB_llama} ${LIB_ggml} ${LIB_ggml-base})
-target_compile_options(unridden-worker PRIVATE -O3 -Wall -Wextra -Werror)
+target_compile_options(unridden-worker PRIVATE -O3 -Wall -Wextra -Werror -Wno-deprecated-declarations)
 unridden_relocatable(unridden-worker)
 
 # Competitor benchmarks need arbitrary token sequences scored at arbitrary
@@ -83,7 +83,7 @@ target_include_directories(unridden-so1-probe SYSTEM PRIVATE
     "${LLAMA_SOURCE}/ggml/include"
     "${LLAMA_SOURCE}/vendor")
 target_link_libraries(unridden-so1-probe PRIVATE ${LIB_llama} ${LIB_ggml} ${LIB_ggml-base})
-target_compile_options(unridden-so1-probe PRIVATE -O3 -Wall -Wextra -Werror)
+target_compile_options(unridden-so1-probe PRIVATE -O3 -Wall -Wextra -Werror -Wno-deprecated-declarations)
 unridden_relocatable(unridden-so1-probe)
 
 add_executable(unridden-worker-utils-test worker-utils-test.cpp)
@@ -92,9 +92,14 @@ target_compile_options(unridden-worker-utils-test PRIVATE -Wall -Wextra -Werror)
 enable_testing()
 add_test(NAME worker-utils COMMAND unridden-worker-utils-test)
 
+file(READ "${LLAMA_SOURCE}/include/llama.h" UNRIDDEN_LLAMA_H)
+string(FIND "${UNRIDDEN_LLAMA_H}" "llama_load_mode_from_str" UNRIDDEN_LOAD_MODE_POS)
+if(NOT UNRIDDEN_LOAD_MODE_POS EQUAL -1)
+    target_compile_definitions(unridden-worker PRIVATE UNRIDDEN_HAS_LOAD_MODE=1)
+endif()
+
 # The state-snapshot worker needs a base runtime built with
 # patches/gemma4-layer-range.patch; a stock base simply does not get it.
-file(READ "${LLAMA_SOURCE}/include/llama.h" UNRIDDEN_LLAMA_H)
 string(FIND "${UNRIDDEN_LLAMA_H}" "UNRIDDEN PATCH: gemma4 layer range" UNRIDDEN_LAYER_RANGE)
 if(NOT UNRIDDEN_LAYER_RANGE EQUAL -1)
     add_executable(unridden-snapshot-worker

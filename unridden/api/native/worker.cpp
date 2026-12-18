@@ -18,6 +18,7 @@ extern "C" {
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 using json = nlohmann::ordered_json;
@@ -28,6 +29,7 @@ namespace {
 constexpr size_t MAX_PROTOCOL_BYTES = 4 * 1024 * 1024;
 constexpr int PROTOCOL_VERSION = 3;
 constexpr const char * MODEL_ID = "local-gemma-unridden-v1";
+constexpr const char * QWEN4_MODEL_ID = "local-qwen4-unridden-v1";
 constexpr const char * PROMPT_VERSION = "unridden-gemma-choice-v1";
 constexpr const char * ANSWER_PREFIX = "Answer:\n";
 constexpr const char * LABEL_CANDIDATES = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -37,6 +39,7 @@ constexpr size_t MIN_SHARED_PREFIX_TOKENS = 128;
 
 struct settings {
     std::string model_path;
+    std::string shard_path;
     std::string model_sha256;
     std::string runtime_sha256;
     // Where the ggml backends are dlopened from. It is an argument rather than
@@ -82,7 +85,7 @@ settings parse_args(int argc, char ** argv) {
     bool gpu = false;
     bool batched = false;
     const std::set<std::string> valued{
-        "--model", "--model-sha256", "--runtime-sha256", "--runtime-dir",
+        "--model", "--shard", "--model-sha256", "--runtime-sha256", "--runtime-dir",
         "--context", "--batch", "--ubatch", "--threads", "--max-questions",
         "--batched-context",
     };
@@ -110,6 +113,9 @@ settings parse_args(int argc, char ** argv) {
     }
     settings result;
     result.model_path = values.at("--model");
+    if (values.count("--shard")) {
+        result.shard_path = values.at("--shard");
+    }
     result.model_sha256 = values.at("--model-sha256");
     result.runtime_sha256 = values.at("--runtime-sha256");
     result.runtime_dir = values.at("--runtime-dir");
@@ -190,8 +196,17 @@ void reject_control_tokens(const llama_vocab * vocab, const json & messages) {
 void require_single_bos(
         const llama_vocab * vocab, const std::vector<llama_token> & tokens) {
     const llama_token bos = llama_vocab_bos(vocab);
-    if (tokens.size() > 1 && tokens.at(0) == bos && tokens.at(1) == bos) {
+    if (bos != LLAMA_TOKEN_NULL && tokens.size() > 1 && tokens.at(0) == bos && tokens.at(1) == bos) {
         throw std::runtime_error("Rendered prompt starts with a doubled BOS");
+    }
+}
+
+template <typename PromptT>
+std::string prompt_to_string(const PromptT & prompt) {
+    if constexpr (std::is_same_v<std::decay_t<PromptT>, std::string>) {
+        return prompt;
+    } else {
+        return prompt.str();
     }
 }
 
@@ -209,7 +224,7 @@ std::string render_prompt(
     inputs.enable_thinking = false;
     inputs.chat_template_kwargs["enable_thinking"] = "false";
     inputs.now = std::chrono::system_clock::time_point{};
-    return common_chat_templates_apply(templates, inputs).prompt + answer_prefix;
+    return prompt_to_string(common_chat_templates_apply(templates, inputs).prompt) + answer_prefix;
 }
 
 std::string sha256_hex(const std::string & value) {
@@ -346,9 +361,10 @@ json evaluate_question(
         const llama_vocab * vocab,
         const prepared_question & question,
         int batch_size,
+        bool allow_prefix_reuse,
         std::vector<llama_token> & cached_prefix) {
     const auto started = steady_clock::now();
-    const size_t prefix = question.prefix_tokens;
+    const size_t prefix = allow_prefix_reuse ? question.prefix_tokens : 0;
     // Reuse needs the cached tokens to equal this question's prefix exactly. A
     // longer or shorter match is recomputed, so the prefix is always prefilled
     // in the same chunks and the result does not depend on the siblings.
@@ -620,16 +636,46 @@ int main(int argc, char ** argv) {
         llama_backend_init();
         auto model_params = llama_model_default_params();
         model_params.n_gpu_layers = config.gpu ? 999 : 0;
+        std::vector<llama_model_tensor_buft_override> buft_overrides;
+        if (!config.shard_path.empty()) {
+            // Keep large per-layer engram/PLE shard tables mmap'd on CPU.
+            auto * cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+            if (!cpu_dev) {
+                throw std::runtime_error("CPU backend is unavailable for shard offload");
+            }
+            buft_overrides.push_back({"per_layer_token_embd", ggml_backend_dev_buffer_type(cpu_dev)});
+            buft_overrides.push_back({nullptr, nullptr});
+            model_params.tensor_buft_overrides = buft_overrides.data();
+#ifdef UNRIDDEN_HAS_LOAD_MODE
+            model_params.load_mode = LLAMA_LOAD_MODE_MMAP;
+#endif
+        }
+        llama_model * raw_model = nullptr;
+        if (!config.shard_path.empty()) {
+            const char * paths[2] = {config.model_path.c_str(), config.shard_path.c_str()};
+            raw_model = llama_model_load_from_splits(paths, 2, model_params);
+        } else {
+            raw_model = llama_model_load_from_file(config.model_path.c_str(), model_params);
+        }
         std::unique_ptr<llama_model, decltype(&llama_model_free)> model(
-            llama_model_load_from_file(config.model_path.c_str(), model_params),
-            llama_model_free);
+            raw_model, llama_model_free);
         if (!model) throw std::runtime_error("Model load failed");
         char architecture[64];
         if (llama_model_meta_val_str(
                 model.get(), "general.architecture", architecture,
-                sizeof(architecture)) < 1 || std::string(architecture) != "gemma4") {
-            throw std::runtime_error("Worker supports Gemma4 only");
+                sizeof(architecture)) < 1) {
+            throw std::runtime_error("Model architecture metadata is unavailable");
         }
+        const std::string arch(architecture);
+        if (arch != "gemma4" && arch != "qwen4exp") {
+            throw std::runtime_error("Worker supports Gemma4 and Qwen4 only, got: " + arch);
+        }
+        const bool is_qwen4 = arch == "qwen4exp";
+        if (is_qwen4 && config.batched) {
+            throw std::runtime_error("Batched mode is not supported for recurrent architecture qwen4exp");
+        }
+        const std::string model_id = is_qwen4 ? QWEN4_MODEL_ID : MODEL_ID;
+        const bool allow_prefix_reuse = !is_qwen4;
         char description[256];
         if (llama_model_desc(model.get(), description, sizeof(description)) < 1) {
             throw std::runtime_error("Model identity is unavailable");
@@ -663,7 +709,7 @@ int main(int argc, char ** argv) {
         const json hello = {
             {"type", "hello"},
             {"protocol_version", PROTOCOL_VERSION},
-            {"model_id", MODEL_ID},
+            {"model_id", model_id},
             {"model_name", std::string(description)},
             {"model_sha256", config.model_sha256},
             {"runtime_sha256", config.runtime_sha256},
@@ -741,7 +787,8 @@ int main(int argc, char ** argv) {
                 std::vector<llama_token> cached_prefix;
                 for (const auto & question : questions) {
                     results.push_back(evaluate_question(
-                        context.get(), vocab, question, config.batch, cached_prefix));
+                        context.get(), vocab, question, config.batch,
+                        allow_prefix_reuse, cached_prefix));
                 }
             }
             const json response = {

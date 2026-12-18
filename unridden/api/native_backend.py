@@ -69,6 +69,7 @@ class NativeBackend:
         worker_path: Path,
         model_path: Path,
         manifest_path: Path,
+        shard_path: Path | None = None,
         gpu: bool = False,
         context_size: int = 2048,
         batch_size: int = 256,
@@ -84,6 +85,7 @@ class NativeBackend:
         self.expected_model_sha256 = expected_model_sha256
         self.worker_path = worker_path.resolve()
         self.model_path = model_path.resolve()
+        self.shard_path = shard_path.resolve() if shard_path is not None else None
         self.manifest_path = manifest_path.resolve()
         self.gpu = gpu
         self.context_size = context_size
@@ -124,6 +126,8 @@ class NativeBackend:
         ):
             if not path.is_file():
                 raise ValueError(f"{name} file is missing")
+        if self.shard_path is not None and not self.shard_path.is_file():
+            raise ValueError("shard file is missing")
         manifest = read_manifest(self.manifest_path)
         # A schema 2 manifest names its executable and runtime relative to
         # itself, so the bundle verifies wherever it was unpacked; a schema 1
@@ -209,6 +213,8 @@ class NativeBackend:
                 "--max-questions",
                 str(self.max_questions),
             ]
+            if self.shard_path is not None:
+                command += ["--shard", str(self.shard_path)]
             if self.gpu:
                 command.append("--gpu")
             if self.batched:
