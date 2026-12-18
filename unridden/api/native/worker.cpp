@@ -356,23 +356,44 @@ std::pair<std::vector<std::string>, std::vector<int>> validate_alphabet(
     return {labels, token_ids};
 }
 
+struct batch_holder {
+    llama_batch batch;
+
+    explicit batch_holder(int32_t capacity)
+        : batch(llama_batch_init(capacity, 0, 1)) {}
+    ~batch_holder() { llama_batch_free(batch); }
+    batch_holder(const batch_holder &) = delete;
+    batch_holder & operator=(const batch_holder &) = delete;
+};
+
+enum class prefix_reuse_mode {
+    // Trim sequence 0 back to the prefix via llama_memory_seq_rm (Gemma 4).
+    trim_seq0,
+    // Keep the prefix immutable on sequence 0, copy to sequence 1 via
+    // llama_memory_seq_cp, decode the suffix on sequence 1, then remove
+    // sequence 1 (recurrent/hybrid architectures such as qwen4exp).
+    copy_to_seq1,
+};
+
 json evaluate_question(
         llama_context * context,
         const llama_vocab * vocab,
         const prepared_question & question,
         int batch_size,
-        bool allow_prefix_reuse,
+        prefix_reuse_mode reuse_mode,
         std::vector<llama_token> & cached_prefix) {
     const auto started = steady_clock::now();
-    const size_t prefix = allow_prefix_reuse ? question.prefix_tokens : 0;
+    const size_t prefix = question.prefix_tokens;
     // Reuse needs the cached tokens to equal this question's prefix exactly. A
     // longer or shorter match is recomputed, so the prefix is always prefilled
     // in the same chunks and the result does not depend on the siblings.
     const bool reuse = prefix > 0 && cached_prefix.size() == prefix &&
         std::equal(cached_prefix.begin(), cached_prefix.end(), question.tokens.begin());
     auto * memory = llama_get_memory(context);
+    const bool use_seq_cp = reuse_mode == prefix_reuse_mode::copy_to_seq1;
     if (reuse) {
-        if (!llama_memory_seq_rm(memory, 0, static_cast<llama_pos>(prefix), -1)) {
+        if (!use_seq_cp &&
+                !llama_memory_seq_rm(memory, 0, static_cast<llama_pos>(prefix), -1)) {
             throw std::runtime_error("Context memory could not be trimmed to the prefix");
         }
     } else {
@@ -380,13 +401,15 @@ json evaluate_question(
         cached_prefix.clear();
     }
     // cache_cleared and reused_tokens below are measured facts: sequence 0 must
-    // hold exactly the reused prefix, or nothing.
+    // hold exactly the reused prefix, or nothing. In 2-slot seq_cp mode,
+    // sequence 1 must also be empty before each question begins.
     const llama_pos held = reuse ? static_cast<llama_pos>(prefix) - 1 : -1;
-    if (llama_memory_seq_pos_max(memory, 0) != held) {
+    if (llama_memory_seq_pos_max(memory, 0) != held ||
+            (use_seq_cp && llama_memory_seq_pos_max(memory, 1) != -1)) {
         throw std::runtime_error("Context memory differs from the expected prefix");
     }
     size_t processed = 0;
-    const auto prefill = [&](size_t begin, size_t end) {
+    const auto prefill_seq0 = [&](size_t begin, size_t end) {
         size_t offset = begin;
         for (const size_t count : unridden::prefill_chunks(
                  end - begin, static_cast<size_t>(batch_size))) {
@@ -400,13 +423,45 @@ json evaluate_question(
             processed += count;
         }
     };
+    const auto prefill_seq1 = [&](size_t begin, size_t end) {
+        batch_holder holder(batch_size);
+        size_t offset = begin;
+        for (const size_t count : unridden::prefill_chunks(
+                 end - begin, static_cast<size_t>(batch_size))) {
+            llama_batch & batch = holder.batch;
+            batch.n_tokens = static_cast<int32_t>(count);
+            for (size_t slot = 0; slot < count; ++slot) {
+                const size_t position = offset + slot;
+                batch.token[slot] = question.tokens.at(position);
+                batch.pos[slot] = static_cast<llama_pos>(position);
+                batch.n_seq_id[slot] = 1;
+                batch.seq_id[slot][0] = 1;
+                batch.logits[slot] = position + 1 == end ? 1 : 0;
+            }
+            if (llama_decode(context, batch) != 0) {
+                throw std::runtime_error("Full-model suffix prefill failed");
+            }
+            offset += count;
+            processed += count;
+        }
+    };
     if (!reuse && prefix > 0) {
-        prefill(0, prefix);
+        prefill_seq0(0, prefix);
         cached_prefix.assign(
             question.tokens.begin(),
             question.tokens.begin() + static_cast<std::ptrdiff_t>(prefix));
     }
-    prefill(prefix, question.tokens.size());
+    const bool eval_on_seq1 = use_seq_cp && prefix > 0;
+    if (eval_on_seq1) {
+        if (llama_memory_seq_pos_max(memory, 0) != static_cast<llama_pos>(prefix) - 1 ||
+                llama_memory_seq_pos_max(memory, 1) != -1) {
+            throw std::runtime_error("Context memory differs from the expected prefix");
+        }
+        llama_memory_seq_cp(memory, 0, 1, -1, -1);
+        prefill_seq1(prefix, question.tokens.size());
+    } else {
+        prefill_seq0(prefix, question.tokens.size());
+    }
     llama_synchronize(context);
     const float * raw_logits = llama_get_logits_ith(context, -1);
     if (!raw_logits) throw std::runtime_error("Missing full-model logits");
@@ -415,6 +470,16 @@ json evaluate_question(
     vocabulary_logits.reserve(static_cast<size_t>(vocabulary_size));
     for (int token_id = 0; token_id < vocabulary_size; ++token_id) {
         vocabulary_logits.push_back(raw_logits[token_id]);
+    }
+    if (eval_on_seq1) {
+        if (!llama_memory_seq_rm(memory, 1, -1, -1)) {
+            throw std::runtime_error("Context memory could not clear suffix sequence");
+        }
+        if (llama_memory_seq_pos_max(memory, 0) != static_cast<llama_pos>(prefix) - 1 ||
+                llama_memory_seq_pos_max(memory, 1) != -1) {
+            throw std::runtime_error(
+                "Context memory differs from the expected prefix after suffix clear");
+        }
     }
     std::vector<double> label_logits;
     for (const int token_id : question.label_token_ids) {
@@ -446,16 +511,6 @@ json evaluate_question(
         {"batch_sequences", 1},
     };
 }
-
-struct batch_holder {
-    llama_batch batch;
-
-    explicit batch_holder(int32_t capacity)
-        : batch(llama_batch_init(capacity, 0, 1)) {}
-    ~batch_holder() { llama_batch_free(batch); }
-    batch_holder(const batch_holder &) = delete;
-    batch_holder & operator=(const batch_holder &) = delete;
-};
 
 // The prefix every question of the request shares, never longer than the split
 // a question computed from its own prompt. Unlike the sequential split this one
@@ -675,7 +730,8 @@ int main(int argc, char ** argv) {
             throw std::runtime_error("Batched mode is not supported for recurrent architecture qwen4exp");
         }
         const std::string model_id = is_qwen4 ? QWEN4_MODEL_ID : MODEL_ID;
-        const bool allow_prefix_reuse = !is_qwen4;
+        const prefix_reuse_mode reuse_mode =
+            is_qwen4 ? prefix_reuse_mode::copy_to_seq1 : prefix_reuse_mode::trim_seq0;
         char description[256];
         if (llama_model_desc(model.get(), description, sizeof(description)) < 1) {
             throw std::runtime_error("Model identity is unavailable");
@@ -688,13 +744,19 @@ int main(int argc, char ** argv) {
         // Batched mode needs one sequence per question and room for the prefix
         // plus every remainder. A unified cache keeps the copied prefix in one
         // set of cells, so seq_cp costs no cells and no buffer copy.
+        // Recurrent/hybrid architectures (qwen4exp) cannot partially trim a
+        // sequence back to a prefix, so sequential mode reserves 2 unified
+        // sequences: seq 0 holds the shared prefix and seq 1 evaluates each
+        // suffix over the shared KV view and a second recurrent slot.
         context_params.n_ctx = static_cast<uint32_t>(
             config.batched ? config.batched_context : config.context);
         context_params.n_batch = static_cast<uint32_t>(config.batch);
         context_params.n_ubatch = static_cast<uint32_t>(config.ubatch);
-        context_params.n_seq_max =
-            config.batched ? static_cast<uint32_t>(config.max_questions) : 1;
-        context_params.kv_unified = config.batched;
+        context_params.n_seq_max = config.batched
+            ? static_cast<uint32_t>(config.max_questions)
+            : (reuse_mode == prefix_reuse_mode::copy_to_seq1 ? 2u : 1u);
+        context_params.kv_unified =
+            config.batched || reuse_mode == prefix_reuse_mode::copy_to_seq1;
         context_params.n_threads = config.threads;
         context_params.n_threads_batch = config.threads;
         context_params.swa_full = true;
@@ -788,7 +850,7 @@ int main(int argc, char ** argv) {
                 for (const auto & question : questions) {
                     results.push_back(evaluate_question(
                         context.get(), vocab, question, config.batch,
-                        allow_prefix_reuse, cached_prefix));
+                        reuse_mode, cached_prefix));
                 }
             }
             const json response = {
