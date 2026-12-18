@@ -93,6 +93,12 @@ def write_responses(path: Path, responses: Sequence[DecisionResponse]) -> None:
 def _add_runtime_arguments(parser: argparse.ArgumentParser) -> None:
     defaults = ApiConfig()
     parser.add_argument("--model-path", type=Path, default=defaults.model_path)
+    parser.add_argument(
+        "--shard",
+        type=Path,
+        default=defaults.shard_path,
+        help="optional secondary GGUF shard (for example Qwen4 CPU engram/PLE shard)",
+    )
     parser.add_argument("--worker", type=Path, default=defaults.worker_path)
     parser.add_argument("--manifest", type=Path, default=defaults.manifest_path)
     parser.add_argument(
@@ -186,6 +192,7 @@ def _add_runtime_arguments(parser: argparse.ArgumentParser) -> None:
 def _config(args: argparse.Namespace) -> ApiConfig:
     return ApiConfig(
         model_path=args.model_path,
+        shard_path=args.shard,
         worker_path=args.worker,
         manifest_path=args.manifest,
         model_sha256=args.model_sha256 or None,

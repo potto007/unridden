@@ -710,6 +710,7 @@ def _git_commit() -> str | None:
 def _config(args: argparse.Namespace) -> ApiConfig:
     return ApiConfig(
         model_path=args.model_path,
+        shard_path=getattr(args, "shard", None),
         worker_path=args.worker,
         manifest_path=args.manifest,
         gpu=True,
@@ -765,6 +766,11 @@ async def run(
                 ("model_sha256", config.model_path),
             ):
                 manifest[key] = await asyncio.to_thread(digest, path)
+            if config.shard_path is not None:
+                manifest["shard_path"] = str(config.shard_path)
+                manifest["shard_sha256"] = await asyncio.to_thread(
+                    digest, config.shard_path
+                )
             manifest["commit"] = await asyncio.to_thread(_git_commit)
             write_json(args.out / "run.json", manifest)
 
@@ -772,6 +778,9 @@ async def run(
             service = ApiService(factory(config), config)
             started = time.perf_counter()
             await service.start()
+            assert service.profile is not None
+            manifest["model_id"] = service.profile.model_id
+            manifest["model_name"] = service.profile.model_name
             manifest["startup_seconds"] = time.perf_counter() - started
             manifest["state"] = "running"
             manifest["worker_pid"] = getattr(service.backend, "pid", None)
@@ -789,10 +798,11 @@ async def run(
                     request_started = time.perf_counter()
                     response: DecisionResponse | None = None
                     failure: str | None = None
+                    request = case.request.model_copy(
+                        update={"model": service.profile.model_id}
+                    )
                     try:
-                        response = await service.evaluate(
-                            case.request, diagnostics=True
-                        )
+                        response = await service.evaluate(request, diagnostics=True)
                     except (ValueError, RuntimeError, OSError) as error:
                         # A rejected request is evidence, not a reason to stop.
                         # Every API failure mode is one of these three, and the
@@ -805,7 +815,7 @@ async def run(
                         "case": case.name,
                         "difficulty": case.difficulty,
                         "rationale": case.rationale,
-                        "request": case.request.model_dump(mode="json"),
+                        "request": request.model_dump(mode="json"),
                         "latency_ms": elapsed_ms,
                     }
                     index += 1
@@ -904,6 +914,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--worker", type=Path, default=defaults.worker_path)
     parser.add_argument("--manifest", type=Path, default=defaults.manifest_path)
     parser.add_argument("--model-path", type=Path, default=defaults.model_path)
+    parser.add_argument(
+        "--shard",
+        type=Path,
+        default=defaults.shard_path,
+        help="optional secondary GGUF shard (for example Qwen4 CPU engram/PLE shard)",
+    )
     parser.add_argument("--batch-size", type=int, default=defaults.batch_size)
     parser.add_argument("--no-share-prefix", action="store_true")
     parser.add_argument(
