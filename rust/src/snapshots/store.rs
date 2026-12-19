@@ -249,12 +249,21 @@ impl Store {
                 continue;
             }
             let dir = item.path();
-            let Ok(v) = read(&dir.join("manifest.json")) else {
-                continue;
-            };
-            let Ok(r) = serde_json::from_value::<Record>(v) else {
-                continue;
-            };
+            let file = dir.join("manifest.json");
+            check(!file.is_symlink())?;
+            let r: Record = serde_json::from_value(read(&file)?).map_err(|_| internal())?;
+            let messages = r
+                .messages
+                .as_array()
+                .filter(|rows| !rows.is_empty())
+                .ok_or_else(internal)?;
+            for msg in messages {
+                strict(msg, "role content")?;
+                check(
+                    matches!(msg["role"].as_str(), Some("user" | "assistant"))
+                        && msg["content"].is_string(),
+                )?;
+            }
             if r.schema_version != 2
                 || r.snapshot_id != id
                 || r.owner != "local"
@@ -271,10 +280,10 @@ impl Store {
                 || r.tokens > p["context_size"].as_u64().unwrap()
                 || !(p["split_block"] == r.completed_blocks || p["n_layer"] == r.completed_blocks)
                 || !matches!(r.boundary.as_str(), "context" | "readout")
-                || !r.messages[0]["content"].is_string()
+                || r.host_bytes == 0
                 || checked_files(&dir, &r.files, false).is_err()
             {
-                continue;
+                return Err(crate::error::config("incompatible snapshot manifest"));
             }
             records.insert(id, r);
         }
@@ -286,21 +295,24 @@ impl Store {
         {
             let r = records.remove(&key).unwrap();
             if let Some(id) = &r.promotion_of {
-                let Some(parent): Option<&Record> = accepted.get(id) else {
-                    continue;
-                };
+                let parent: &Record = accepted.get(id).ok_or_else(internal)?;
                 if r.parent.as_ref() != Some(id)
                     || p["split_block"] != parent.completed_blocks
                     || p["n_layer"] != r.completed_blocks
                     || parent.messages != r.messages
+                    || parent.answer_prefix != r.answer_prefix
+                    || parent.context_parent != r.context_parent
                     || parent.tokens != r.tokens
                     || parent.prompt_sha256 != r.prompt_sha256
                     || parent.boundary != r.boundary
                 {
-                    continue;
+                    return Err(crate::error::config("invalid snapshot promotion"));
                 }
             }
             accepted.insert(key, r);
+        }
+        if !records.is_empty() {
+            return Err(crate::error::config("missing or cyclic snapshot parent"));
         }
         Ok(Self {
             root,
@@ -324,7 +336,8 @@ impl Store {
     pub fn promotion(&self, id: &str) -> Option<String> {
         self.records
             .values()
-            .find(|r| r.promotion_of.as_deref() == Some(id) && r.expires_at > now())
+            .filter(|r| r.promotion_of.as_deref() == Some(id) && r.expires_at > now())
+            .max_by(|a, b| a.created_at.total_cmp(&b.created_at))
             .map(|r| r.snapshot_id.clone())
     }
 

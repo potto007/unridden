@@ -622,3 +622,97 @@ async def test_shared_store_migration(tmp_path: Path) -> None:
             assert got.status_code == 200, got.text
             answers.append(got.json()["answers"])
         equal(*answers)
+
+
+async def test_expiry(tmp_path: Path) -> None:
+    async with pair(tmp_path, profile="full-v1") as clients:
+        paths = []
+        for client in clients:
+            created = await client.post(
+                "/v2/snapshots",
+                json={
+                    "input": {"kind": "context", "state": "brief"},
+                    "checkpoints": [42],
+                    "ttl_seconds": 1,
+                    "persistence": "disk",
+                },
+            )
+            assert created.status_code == 200
+            paths.append("/v2/snapshots/" + created.json()["snapshots"][0]["id"])
+        await asyncio.sleep(1.1)
+        results = [
+            await client.get(path) for client, path in zip(clients, paths, strict=True)
+        ]
+        assert [res.status_code for res in results] == [404, 404]
+        equal(*[res.json() for res in results])
+        assert not list(tmp_path.glob("*-store/snap_*"))
+
+
+async def test_disk_integrity(tmp_path: Path) -> None:
+    async with pair(tmp_path, profile="full-v1") as clients:
+        ids = []
+        for client in clients:
+            made = await client.post(
+                "/v2/snapshots",
+                json={
+                    "input": {"kind": "context", "state": "immutable"},
+                    "checkpoints": [42],
+                    "ttl_seconds": 600,
+                    "persistence": "disk",
+                },
+            )
+            ids.append(made.json()["snapshots"][0]["id"])
+    async with pair(tmp_path, profile="full-v1") as clients:
+        for file in tmp_path.glob("*-store/snap_*/state.json"):
+            file.write_bytes(b"x" * file.stat().st_size)
+        results = []
+        for sid, client in zip(ids, clients, strict=True):
+            resp = await client.post(
+                "/v2/decisions",
+                json={
+                    "snapshot": {"id": sid, "relationship": "followup"},
+                    "questions": {"q": CHOICE},
+                    "readout": {"completed_blocks": 42},
+                },
+            )
+            assert resp.status_code == 500, resp.text
+            results.append(resp.json())
+        equal(*results)
+
+
+async def test_snapshot_crash(tmp_path: Path) -> None:
+    async with pair(tmp_path, profile="full-v1") as clients:
+        failures = []
+        for client in clients:
+            ids = []
+            for policy in ["memory", "disk"]:
+                made = await client.post(
+                    "/v2/snapshots",
+                    json={
+                        "input": {"kind": "context", "state": "durable"},
+                        "checkpoints": [42],
+                        "ttl_seconds": 600,
+                        "persistence": policy,
+                    },
+                )
+                ids.append(made.json()["snapshots"][0]["id"])
+            req = {
+                "snapshot": {"id": ids[1], "relationship": "followup"},
+                "readout": {"completed_blocks": 42},
+                "questions": {"q": CHOICE},
+            }
+            baseline = await client.post("/v2/decisions", json=req)
+            crash = await client.post(
+                "/v2/decisions", json=req | {"questions": {"crash": CHOICE}}
+            )
+            assert crash.status_code == 529
+            health = await client.get("/health")
+            assert health.status_code == 529
+            async with asyncio.timeout(8):
+                while (await client.get("/health")).status_code == 529:
+                    await asyncio.sleep(0.03)
+            assert (await client.get("/v2/snapshots/" + ids[0])).status_code == 404
+            recovered = await client.post("/v2/decisions", json=req)
+            assert baseline.json()["answers"] == recovered.json()["answers"]
+            failures.append([crash.json(), health.json()])
+        equal(*failures)

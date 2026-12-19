@@ -253,6 +253,7 @@ pub(crate) struct Worker {
     child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
+    snapshot: bool,
     limit: usize,
     deadline: Duration,
     pub fingerprint: String,
@@ -345,6 +346,7 @@ impl Worker {
             input: child.stdin.take().ok_or_else(internal)?,
             output: BufReader::new(child.stdout.take().ok_or_else(internal)?),
             child,
+            snapshot: snapshot.is_some(),
             limit: c.max_response_bytes.min(MAX_LINE),
             deadline: c.request_timeout,
             fingerprint: install.worker_hash,
@@ -372,13 +374,24 @@ impl Worker {
         matches!(self.child.try_wait(), Ok(None))
     }
 
+    fn transport_error(&self) -> Error {
+        if self.snapshot {
+            Error::new(529, "unavailable", "snapshot backend is unavailable").fatal()
+        } else {
+            internal()
+        }
+    }
+
     async fn line(&mut self) -> Result<Value> {
         let mut buf = Vec::new();
         (&mut self.output)
             .take(self.limit as u64 + 1)
             .read_until(b'\n', &mut buf)
             .await
-            .map_err(|_| internal())?;
+            .map_err(|_| self.transport_error())?;
+        if buf.is_empty() {
+            return Err(self.transport_error());
+        }
         check(buf.len() <= self.limit && buf.last() == Some(&b'\n'))?;
         serde_json::from_slice(&buf).map_err(|_| internal())
     }
@@ -392,7 +405,10 @@ impl Worker {
             return Err(budget());
         }
         let reply = tokio::time::timeout(self.deadline, async {
-            self.input.write_all(&buf).await.map_err(|_| internal())?;
+            self.input
+                .write_all(&buf)
+                .await
+                .map_err(|_| self.transport_error())?;
             self.line().await
         })
         .await
@@ -400,6 +416,11 @@ impl Worker {
         check(reply["id"] == id)?;
         if reply["type"] == "error" {
             strict(&reply, "type id code reason message")?;
+            check(
+                ["reason", "message"]
+                    .iter()
+                    .all(|k| reply[k].is_null() || reply[k].is_string()),
+            )?;
             if reply["code"] == "invalid_request" {
                 return Err(match reply["reason"].as_str() {
                     Some("budget") => budget(),

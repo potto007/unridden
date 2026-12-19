@@ -10,6 +10,10 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use store::{Origin, Record, Store, new_id};
@@ -56,10 +60,12 @@ struct Slot {
     retry: Option<Instant>,
 }
 
+#[derive(Clone)]
 pub struct Snapshots {
     config: SnapshotConfig,
     p: Value,
-    slot: Mutex<Slot>,
+    slot: Arc<Mutex<Slot>>,
+    ready: Arc<AtomicBool>,
     depth: u64,
 }
 
@@ -93,6 +99,9 @@ async fn call(w: &mut Worker, request: Value, expected: &str) -> Result<Value> {
                 "branch does not extend the frozen prefix",
             ),
             Some("followup_unsupported") => followup(),
+            Some("integrity_error" | "execution_error") => {
+                Error::new(500, "internal_error", "request failed internally")
+            }
             Some("capability_unavailable") => {
                 capability(r["message"].as_str().unwrap_or("capability unavailable"))
             }
@@ -216,10 +225,11 @@ impl Snapshots {
             depth: count(&p["n_layer"])?,
             config,
             p,
-            slot: Mutex::new(Slot {
+            ready: Arc::new(AtomicBool::new(true)),
+            slot: Arc::new(Mutex::new(Slot {
                 session: Some(s),
                 retry: None,
-            }),
+            })),
         })
     }
 
@@ -285,6 +295,7 @@ impl Snapshots {
 
     pub async fn close(&self) {
         let mut slot = self.slot.lock().await;
+        self.ready.store(false, Ordering::Release);
         slot.retry = None;
         if let Some(s) = slot.session.take() {
             s.w.stop().await
@@ -292,8 +303,20 @@ impl Snapshots {
     }
 
     pub async fn health(&self) -> Result<Value> {
-        if let Ok(mut slot) = self.slot.try_lock() {
-            self.recover(&mut slot).await?
+        if let Ok(mut slot) = self.slot.clone().try_lock_owned()
+            && !slot.session.as_mut().is_some_and(|s| s.w.alive())
+        {
+            self.ready.store(false, Ordering::Release);
+            if slot.session.is_some() || slot.retry.is_some_and(|t| t <= Instant::now()) {
+                let engine = self.clone();
+                tokio::spawn(async move {
+                    let _ = engine.recover(&mut slot).await;
+                });
+            }
+            return Err(unavailable());
+        }
+        if !self.ready.load(Ordering::Acquire) {
+            return Err(unavailable());
         }
         Ok(json!({"status": "ok", "model": GEMMA}))
     }
@@ -305,13 +328,20 @@ impl Snapshots {
         if slot.session.is_none() && slot.retry.is_none_or(|i| i > Instant::now()) {
             return Err(down());
         }
+        self.ready.store(false, Ordering::Release);
         slot.session = None;
-        slot.retry = Some(Instant::now() + Duration::from_secs(10));
-        let (s, p) = Self::launch(&self.config).await.map_err(|_| down())?;
+        slot.retry = Some(Instant::now());
+        let launched = Self::launch(&self.config).await;
+        let Ok((s, p)) = launched else {
+            slot.retry = Some(Instant::now() + Duration::from_secs(10));
+            return Err(down());
+        };
         if p != self.p {
+            slot.retry = Some(Instant::now() + Duration::from_secs(10));
             return Err(down());
         }
         slot.session = Some(s);
+        self.ready.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -360,6 +390,7 @@ impl Snapshots {
         let mut s = slot.session.take().ok_or_else(down)?;
         let result = self.execute(&mut s, op).await;
         if result.as_ref().is_err_and(|e| e.fatal) {
+            self.ready.store(false, Ordering::Release);
             s.w.stop().await
         } else {
             slot.session = Some(s)

@@ -189,6 +189,20 @@ async def snapshots() -> None:
         elif op == "load":
             directory = Path(req["directory"])
             assert directory.is_absolute()
+            if (
+                sha((directory / "state.json").read_bytes())
+                != req["files"]["state.json"]
+            ):
+                output(
+                    dict(
+                        id=cid,
+                        type="error",
+                        code="integrity_error",
+                        reason=None,
+                        message="checksum mismatch",
+                    )
+                )
+                continue
             await fake.load(sid, directory, req["files"])
             manifest = json.loads((directory / "manifest.json").read_bytes())
             data = dict(
@@ -213,6 +227,8 @@ async def snapshots() -> None:
             }
             if op == "promote":
                 assert req["steering"] is None
+            if op == "evaluate" and req["questions"][0]["id"] == "crash":
+                sys.exit(1)
             data = (await getattr(fake, op)(**req)).model_dump()
             if op == "evaluate" and req["questions"][0]["id"] == "wrong-parent":
                 data["questions"][0]["snapshot"]["parent"] = "different"
