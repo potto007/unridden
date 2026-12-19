@@ -3,7 +3,7 @@
 A zero-generated-token decision API built on Gemma 4 26B-A4B and llama.cpp,
 what it is for, and how it measures against the same model used generatively.
 
-Paul Otto, 21 September 2026. Repo: github.com/potto007/unridden
+Paul Otto, 21 September 2026. Repo: github.com/OttoOps/unridden
 (Apache-2.0).
 
 ## Abstract
@@ -319,7 +319,7 @@ does not compare answers across requests.
 
 ## Status
 
-The public repository is at github.com/potto007/unridden under Apache-2.0,
+The public repository is at github.com/OttoOps/unridden under Apache-2.0,
 with the package, the native worker, the validation harness, the seven suites,
 the CLI, the results documents, and community files mirrored from
 TrustedCourier (DCO sign-off, code of conduct, security policy, CI on Python

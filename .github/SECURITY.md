@@ -11,7 +11,7 @@ exist, this section will identify which versions receive security fixes.
 
 ## Report a vulnerability privately
 
-Use [GitHub private vulnerability reporting](https://github.com/potto007/unridden/security/advisories/new).
+Use [GitHub private vulnerability reporting](https://github.com/OttoOps/unridden/security/advisories/new).
 Do not open a public issue or pull request with exploit details or live
 credentials. Reports are reviewed by the maintainer, `potto007`, through the
 private advisory; people needed to investigate or fix the problem may be
@@ -65,7 +65,7 @@ Out of scope here:
   Report the local fault and leave the third-party numbers out.
 
 Ordinary bugs, usage questions, and feature requests belong in
-[GitHub Issues](https://github.com/potto007/unridden/issues).
+[GitHub Issues](https://github.com/OttoOps/unridden/issues).
 Conduct concerns follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Triage and disclosure

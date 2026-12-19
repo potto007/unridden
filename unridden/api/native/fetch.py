@@ -53,7 +53,7 @@ from unridden.api.native.bundle import (
 
 LOGGER = logging.getLogger("unridden.api.native.fetch")
 
-RELEASE_REPOSITORY = "potto007/unridden"
+RELEASE_REPOSITORY = "OttoOps/unridden"
 CHECKSUM_FILE = "SHA256SUMS"
 # Where each kind lands by default: the paths `ApiConfig` already looks in.
 DEFAULT_OUTPUTS = {
