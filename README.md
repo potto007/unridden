@@ -158,8 +158,8 @@ the [whitepaper](docs/whitepaper.md) has the numbers.
   needs CMake, a C++ toolchain
   and, for an NVIDIA GPU, the CUDA toolkit; on a Mac it builds with `--metal`
   instead of `--cuda` and needs no CUDA toolkit.
-  Nothing from llama.cpp is vendored; the build script fetches and compiles the
-  tested release, `v0.4.1`.
+  The build script fetches llama.cpp `b13102` for the stock worker and
+  `v0.4.1` for the patched snapshot worker.
 - For the prebuilt `cuda13` bundle, an NVIDIA driver of 580.65 or newer; for
   `cuda12`, 525.60 or newer. The bundle carries its own `libcudart`,
   `libcublas` and `libcublasLt`, so no CUDA toolkit is needed to run it. The
@@ -332,13 +332,18 @@ uv run python -m unridden.api.native.build \
   --base build/llama-base --output build/api-worker
 ```
 
-`build_base_runtime.py` clones llama.cpp at the tested release (`v0.4.1`,
-commit `b29c606e28a01b1bc8c1351026a0fa6e616bf6c4`), verifies the tag still
-resolves to that commit, builds the shared libraries, and writes `build.json`
-with the revision and a hash of every file. `--revision <tag-or-sha>` builds
-another revision (the service then warns once at startup that the published
-numbers were measured on the tested one), `--llama-source <clone>` reuses a
-clone you already have, and `--jobs` caps the compile. Without `--cuda-architectures`
+`build_base_runtime.py` verifies the tag against its recorded commit and
+writes the revision and library hashes to `build.json`. Stock builds use
+`b13102` for the `inkling2` tokenizer in Muse Glimmer 1.5 GGUFs. The
+`v0.6.0` worker bundles lack this tokenizer. Rebuild both stages above for
+these files. Add `--check-glimmer` to the second command to exercise the
+linked tokenizer without weights on a machine with the runtime dependencies.
+
+Patched builds keep `v0.4.1`. The published Gemma measurements are tied to
+that revision, so the stock worker reports `tested_revision: false` and
+warns that the numbers may differ ([ADR 0016](docs/adr/0016-glimmer-runtime.md)).
+`--revision <tag-or-sha>` overrides either default, `--llama-source <clone>`
+reuses a local clone, and `--jobs` caps the compile. Without `--cuda-architectures`
 llama.cpp builds every architecture it knows, which costs time and memory you
 do not need to spend. `--no-native` drops `-march=native`, which is what the
 published builds use and what you want if the result has to run anywhere but

@@ -402,11 +402,13 @@ jobs:
             export LDFLAGS="-Wl,-rpath-link,$stubs"
           fi
           module=unridden.api.native.build
+          args=(--base build/llama-base --output build/api-worker)
           if [ "${{ matrix.kind }}" = "snapshot-worker" ]; then
             module=unridden.api.native.snapshots.build
+          elif [ "${{ matrix.cuda }}" != "true" ]; then
+            args+=(--check-glimmer)
           fi
-          uv run --no-sync python -m "$module" \
-            --base build/llama-base --output build/api-worker
+          uv run --no-sync python -m "$module" "${args[@]}"
 
       - name: Pack the bundle
         id: pack

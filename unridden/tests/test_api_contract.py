@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
+from scripts.unridden.validate_api_v1 import FROZEN_CASES_SHA256, MODEL_ID, digest
 from unridden.api.compiler import PROMPT_VERSION, compile_request
 from unridden.api.mapping import map_response, stable_softmax
 from unridden.api.native.build import TESTED_LLAMA_REVISION
@@ -38,6 +41,12 @@ PROFILE = BackendProfile(
     callbacks_enabled=False,
     execution_mode="full",
 )
+
+
+def test_gpu_validator_accepts_the_shipped_cases() -> None:
+    path = Path(__file__).resolve().parents[1] / "examples" / "api-v1-cases.json"
+    assert digest(path) == FROZEN_CASES_SHA256
+    assert json.loads(path.read_bytes())["model"] == MODEL_ID == PROFILE.model_id
 
 
 def _request() -> DecisionRequest:

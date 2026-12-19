@@ -92,6 +92,15 @@ target_compile_options(unridden-worker-utils-test PRIVATE -Wall -Wextra -Werror)
 enable_testing()
 add_test(NAME worker-utils COMMAND unridden-worker-utils-test)
 
+option(UNRIDDEN_CHECK_GLIMMER "Test the linked Muse Glimmer tokenizer" OFF)
+if(UNRIDDEN_CHECK_GLIMMER)
+    add_executable(unridden-glimmer-vocab-test glimmer-vocab-test.cpp)
+    target_include_directories(unridden-glimmer-vocab-test SYSTEM PRIVATE
+        "${LLAMA_SOURCE}/include" "${LLAMA_SOURCE}/ggml/include")
+    target_link_libraries(unridden-glimmer-vocab-test PRIVATE ${LIB_llama} ${LIB_ggml-base})
+    add_test(NAME glimmer-vocab COMMAND unridden-glimmer-vocab-test)
+endif()
+
 file(READ "${LLAMA_SOURCE}/include/llama.h" UNRIDDEN_LLAMA_H)
 string(FIND "${UNRIDDEN_LLAMA_H}" "llama_load_mode_from_str" UNRIDDEN_LOAD_MODE_POS)
 if(NOT UNRIDDEN_LOAD_MODE_POS EQUAL -1)

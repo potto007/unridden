@@ -22,7 +22,7 @@ import httpx
 
 Row = dict[str, Any]
 MODEL_ID = "local-gemma-unridden-v1"
-FROZEN_CASES_SHA256 = "c478bd894deec07b4056e8abd5e86f1c3453a31c3befaeac56e8d5f1562bbbb5"
+FROZEN_CASES_SHA256 = "b28207a82116e660b3a95a02ddb2c609e8784313e141fd0969073f650e2c740a"
 TOLERANCE = 1e-6
 
 

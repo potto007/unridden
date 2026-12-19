@@ -302,3 +302,38 @@ def test_a_base_from_before_macos_reads_as_linux(
     assert manifest["platform"] == "linux-x64"
     assert manifest["backend"] == "cpu"
     assert manifest["macos_deployment_target"] is None
+
+
+@pytest.mark.parametrize(
+    ("patches", "tag", "commit", "measured"),
+    [
+        ([], "b13102", "7ec7912a93d09252f9ff24029c2a17e41201384a", False),
+        (
+            [Path("gemma4-layer-range.patch")],
+            TESTED_LLAMA_TAG,
+            TESTED_LLAMA_REVISION,
+            True,
+        ),
+    ],
+)
+def test_base_default_pins_the_correct_tree(
+    patches: list[Path], tag: str, commit: str, measured: bool
+) -> None:
+    assert base_module.default_revision(patches) == tag
+    assert base_module.check_tested_ref(tag, commit) is measured
+    assert base_module.check_tested_ref(commit, commit) is measured
+    for ref in (tag, commit):
+        with pytest.raises(ValueError, match="resolves to"):
+            base_module.check_tested_ref(ref, "0" * 40)
+
+
+def test_glimmer_vocab_gate_is_opt_in_for_custom_bases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = _worker_base(tmp_path, monkeypatch)
+    cmake = FakeCMake(monkeypatch)
+    worker_module.build(base, tmp_path / "regular")
+    assert "-DUNRIDDEN_CHECK_GLIMMER=ON" not in cmake.configured
+    manifest = worker_module.build(base, tmp_path / "release", check_glimmer=True)
+    assert "-DUNRIDDEN_CHECK_GLIMMER=ON" in cmake.configured
+    assert "glimmer-vocab-test.cpp" in manifest["source_sha256"]
