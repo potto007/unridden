@@ -293,18 +293,12 @@ size_t shared_prefix_tokens(
     if (bytes > content.size()) {
         throw std::runtime_error("Shared prefix exceeds message content");
     }
-    const size_t start = prepared.prompt.find(content.substr(0, bytes));
+    const size_t start = prepared.prompt.find(rubric_first ? content : content.substr(0, bytes));
     if (start == std::string::npos) return 0;
     const auto head = tokenize(vocab, prepared.prompt.substr(0, start + bytes));
     // The last head token can merge with whatever follows it, so it never counts.
     if (head.empty() || prepared.tokens.empty()) return 0;
-    if (rubric_first) {
-        if (head.size() > prepared.tokens.size() ||
-                !std::equal(head.begin(), head.end() - 1, prepared.tokens.begin())) {
-            return 0;
-        }
-        return head.size() - 1;
-    }
+    if (rubric_first) return unridden::rubric_prefix_tokens(head, prepared.tokens);
     const size_t limit = std::min(head.size(), prepared.tokens.size()) - 1;
     size_t common = 0;
     while (common < limit && head.at(common) == prepared.tokens.at(common)) ++common;
@@ -426,8 +420,7 @@ json evaluate_question(
     // Reuse needs the cached tokens to equal this question's prefix exactly. A
     // longer or shorter match is recomputed, so the prefix is always prefilled
     // in the same chunks and the result does not depend on the siblings.
-    const bool reuse = prefix > 0 && cached_prefix.size() == prefix &&
-        std::equal(cached_prefix.begin(), cached_prefix.end(), question.tokens.begin());
+    const bool reuse = unridden::exact_prefix(cached_prefix, question.tokens, prefix);
     auto * memory = llama_get_memory(context);
     const bool use_seq_cp = reuse_mode == prefix_reuse_mode::copy_to_seq1;
     if (reuse) {
