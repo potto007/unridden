@@ -112,6 +112,15 @@ before adoption. A v1 calibration table disables preparation. Keep the
 ordinary path for calibrated traffic and for unsupported workers. Select the
 fallback before inference. Do not replay failed calls through another path.
 
+For prepared Glimmer questions the native worker also verifies the label
+mapping after the last `<|message|>` marker at startup. It can reuse that
+mapping when the tokenizer splits BPE text at the marker, appending a
+single label cannot complete a special token, and the rendered input ends
+in the exact verified token sequence. Otherwise it checks each extension
+against the entire prompt. Both paths validate caller text, render the
+template, tokenize the full input, and enforce the same context budget.
+The mapping contains no caller data. It does not affect KV reuse counts.
+
 `handle.identity()` is a unique, generation-local identifier. It does not
 identify an answer. If storing decisions, include the actual prompt
 semantics, ordered rubric, rendered template inputs, model, runtime, worker

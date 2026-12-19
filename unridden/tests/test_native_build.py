@@ -337,3 +337,4 @@ def test_glimmer_vocab_gate_is_opt_in_for_custom_bases(
     manifest = worker_module.build(base, tmp_path / "release", check_glimmer=True)
     assert "-DUNRIDDEN_CHECK_GLIMMER=ON" in cmake.configured
     assert "glimmer-vocab-test.cpp" in manifest["source_sha256"]
+    assert "worker-tokenizer.h" in manifest["source_sha256"]
