@@ -11,8 +11,26 @@ published measurements were taken on.
 
 ## [Unreleased]
 
+## [0.6.0](https://github.com/OttoOps/unridden/compare/v0.5.0...v0.6.0) - 2026-12-19
+
+The model-backed measurements this release adds under `docs/results` are
+the macOS page, taken with the v0.5.0 bundles. The 0.6.0 worker bundles build
+llama.cpp release `v0.4.1` (commit `b29c606e28a01b1bc8c1351026a0fa6e616bf6c4`),
+which includes the `qwen4exp` and `muse-glimmer` architectures. The Qwen4 and
+Muse Glimmer profiles were validated on one RTX 5090 with a newer llama.cpp
+revision, not with these bundles, and `docs/results` publishes no Qwen4 or Muse
+Glimmer measurement. This is the first release that ships `unridden-server`
+binaries and versions the Rust crate with the project (ADR 0015).
+
 ### Added
 
+- add an isolated context gateway mode
+- serve immutable snapshot branches in Rust
+- embed v1 decisions and serve with Rust
+- isolate prepared Glimmer prefixes (ADR 0014)
+- *(api)* add Muse Glimmer 1.5-30B v1 support
+- *(api)* add 2-slot seq_cp qwen4 prefix reuse
+- *(api)* add Qwen4-35B-A3B v1 worker support
 - Measurements of the v0.5.0 `macos-arm64-metal` worker on an M4 Pro MacBook
   Pro with 48 GB, for Gemma 4 E4B and 26B-A4B, beside the v0.5.0 `cuda13`
   worker on an RTX 5090 running the same script
@@ -27,6 +45,37 @@ published measurements were taken on.
 - The E4B snapshot guide installs the v0.5.0 snapshot bundle with
   `worker fetch --kind snapshot-worker`. Its `cuda13` and `cuda12` manifests
   list `full-v1`, so E4B snapshots no longer need a source build.
+
+### Fixed
+
+- rebuild the editable install on version bumps
+- point fetch and docs at OttoOps/unridden
+- recover snapshots and reject corrupt stores
+- match validation and pin prepared provenance
+- verify disk restores across engine restarts
+- *(api)* route v1 endpoints by active model id
+
+### Other
+
+- release with release-plz (ADR 0015)
+- share one fixture worker inode
+- read the Python version from Cargo.toml
+- move the crate manifest to the repo root
+- guide Rust migration and run parity in CI
+- verify fallback and edited rubric isolation
+- cover combined mode and worker loss
+- compare local engines without a listener
+- pin exact native rubric token boundaries
+- compare Rust decisions with the Python API
+- record Rust engine in ADR 0014 and move ADRs
+- note calibration model check
+- narrow integrity and provenance claims
+- rewrap review edits
+- scope macOS claims per review
+- note macOS measurements in changelog
+- document the macOS arm64 Metal path
+- record v0.5.0 Metal worker measurements
+- fetch the E4B snapshot worker from v0.5.0
 
 ## 0.5.0 - 2026-12-17
 
