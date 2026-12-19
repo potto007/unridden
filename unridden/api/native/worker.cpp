@@ -53,6 +53,7 @@ struct settings {
     int threads = 8;
     int max_questions = 32;
     bool gpu = false;
+    bool prepared_rubric = false;
     // Opt-in batched mode (ADR 0004). Off keeps the ADR 0002 context and path.
     bool batched = false;
     int batched_context = 0;
@@ -84,6 +85,7 @@ int parse_positive(const std::string & text, const std::string & name) {
 settings parse_args(int argc, char ** argv) {
     std::map<std::string, std::string> values;
     bool gpu = false;
+    bool prepared_rubric = false;
     bool batched = false;
     const std::set<std::string> valued{
         "--model", "--shard", "--model-sha256", "--runtime-sha256", "--runtime-dir",
@@ -92,6 +94,10 @@ settings parse_args(int argc, char ** argv) {
     };
     for (int index = 1; index < argc; ++index) {
         const std::string key(argv[index]);
+        if (key == "--prepared-rubric" && !prepared_rubric) {
+            prepared_rubric = true;
+            continue;
+        }
         if (key == "--gpu") {
             if (gpu) throw std::runtime_error("Repeated --gpu");
             gpu = true;
@@ -130,6 +136,7 @@ settings parse_args(int argc, char ** argv) {
     result.max_questions = parse_positive(
         values.at("--max-questions"), "max-questions");
     result.gpu = gpu;
+    result.prepared_rubric = prepared_rubric;
     result.batched = batched;
     if (result.max_questions > 32) throw std::runtime_error("max-questions exceeds 32");
     if (batched != (values.count("--batched-context") > 0)) {
@@ -277,7 +284,8 @@ bool read_bounded_line(std::istream & stream, std::string & line, size_t limit) 
 size_t shared_prefix_tokens(
         const json & row,
         const llama_vocab * vocab,
-        const prepared_question & prepared) {
+        const prepared_question & prepared,
+        bool rubric_first) {
     const size_t bytes = row.value("shared_prefix_bytes", size_t{0});
     if (bytes == 0) return 0;
     const std::string content =
@@ -289,6 +297,14 @@ size_t shared_prefix_tokens(
     if (start == std::string::npos) return 0;
     const auto head = tokenize(vocab, prepared.prompt.substr(0, start + bytes));
     // The last head token can merge with whatever follows it, so it never counts.
+    if (head.empty() || prepared.tokens.empty()) return 0;
+    if (rubric_first) {
+        if (head.size() > prepared.tokens.size() ||
+                !std::equal(head.begin(), head.end() - 1, prepared.tokens.begin())) {
+            return 0;
+        }
+        return head.size() - 1;
+    }
     const size_t limit = std::min(head.size(), prepared.tokens.size()) - 1;
     size_t common = 0;
     while (common < limit && head.at(common) == prepared.tokens.at(common)) ++common;
@@ -302,11 +318,13 @@ prepared_question prepare_question(
         const std::vector<std::string> & supported_labels,
         const std::vector<int> & supported_token_ids,
         int context_size,
-        bool is_muse_glimmer = false) {
+        bool is_muse_glimmer,
+        bool rubric_first) {
     prepared_question prepared;
     prepared.id = row.at("id").get<std::string>();
     if (prepared.id.empty()) throw std::runtime_error("Empty question id");
-    if (row.at("prompt_version").get<std::string>() != PROMPT_VERSION) {
+    const auto version = rubric_first ? "unridden-rubric-first-v1" : PROMPT_VERSION;
+    if (row.at("prompt_version").get<std::string>() != version) {
         throw std::runtime_error("Unsupported prompt version");
     }
     const std::string answer_prefix = row.at("answer_prefix").get<std::string>();
@@ -329,7 +347,7 @@ prepared_question prepare_question(
     if (prepared.tokens.size() > static_cast<size_t>(context_size)) {
         throw budget_error("Prompt exceeds context size");
     }
-    prepared.prefix_tokens = shared_prefix_tokens(row, vocab, prepared);
+    prepared.prefix_tokens = shared_prefix_tokens(row, vocab, prepared, rubric_first);
     for (size_t index = 0; index < prepared.labels.size(); ++index) {
         const auto extended = tokenize(vocab, prepared.prompt + prepared.labels.at(index));
         const int token_id = unridden::single_suffix_token(prepared.tokens, extended);
@@ -794,7 +812,7 @@ int main(int argc, char ** argv) {
             llama_init_from_model(model.get(), context_params), llama_free);
         if (!context) throw std::runtime_error("Context initialization failed");
 
-        const json hello = {
+        json hello = {
             {"type", "hello"},
             {"protocol_version", PROTOCOL_VERSION},
             {"model_id", model_id},
@@ -814,6 +832,15 @@ int main(int argc, char ** argv) {
             {"callbacks_enabled", false},
             {"execution_mode", "full"},
         };
+        const bool supports_rubric = config.prepared_rubric && is_muse_glimmer && !config.batched;
+        if (supports_rubric) hello["prepared_capability"] = "rubric-prefix-v1";
+        std::string resident_id;
+        std::vector<llama_token> resident;
+        auto clear_resident = [&]() {
+            if (!resident_id.empty()) llama_memory_clear(llama_get_memory(context.get()), true);
+            resident.clear();
+            resident_id.clear();
+        };
         std::cout << hello.dump() << '\n' << std::flush;
 
         std::string line;
@@ -821,14 +848,29 @@ int main(int argc, char ** argv) {
             if (line.empty()) continue;
             std::string correlation_id = "unknown";
             std::vector<prepared_question> questions;
+            std::string prepared_id;
             try {
                 const json request = json::parse(line);
                 correlation_id = request.at("id").get<std::string>();
+                if (request.contains("prepared_id")) {
+                    prepared_id = request.at("prepared_id").get<std::string>();
+                    if (!supports_rubric || correlation_id.empty() || prepared_id.size() != 64 ||
+                            prepared_id.find_first_not_of("0123456789abcdef") != std::string::npos) {
+                        throw std::runtime_error("Invalid prepared rubric");
+                    }
+                    if (request.at("type") == "invalidate") {
+                        if (resident_id == prepared_id) clear_resident();
+                        const json reply = {{"type", "invalidated"}, {"id", correlation_id},
+                                            {"prepared_id", prepared_id}};
+                        std::cout << reply.dump() << '\n' << std::flush;
+                        continue;
+                    }
+                }
                 if (correlation_id.empty() || request.at("type") != "evaluate") {
                     throw std::runtime_error("Invalid request envelope");
                 }
                 const auto & rows = request.at("questions");
-                if (!rows.is_array() || rows.empty() ||
+                if (!rows.is_array() || rows.empty() || (!prepared_id.empty() && rows.size() != 1) ||
                         rows.size() > static_cast<size_t>(config.max_questions)) {
                     throw std::runtime_error("Invalid question count");
                 }
@@ -836,7 +878,7 @@ int main(int argc, char ** argv) {
                 for (const auto & row : rows) {
                     auto prepared = prepare_question(
                         row, vocab, templates.get(), labels, token_ids,
-                        config.context, is_muse_glimmer);
+                        config.context, is_muse_glimmer, !prepared_id.empty());
                     if (!ids.insert(prepared.id).second) {
                         throw std::runtime_error("Duplicate question id");
                     }
@@ -858,6 +900,23 @@ int main(int argc, char ** argv) {
                 continue;
             }
             json results = json::array();
+            if (resident_id != prepared_id) clear_resident();
+            if (!prepared_id.empty()) {
+                const auto & question = questions.front();
+                resident_id = prepared_id;
+                results.push_back(evaluate_question(
+                    context.get(), vocab, question, config.batch, reuse_mode, resident));
+                if (resident.empty()) {
+                    clear_resident();
+                } else {
+                    auto * memory = llama_get_memory(context.get());
+                    const llama_pos count = static_cast<llama_pos>(resident.size());
+                    if (!llama_memory_seq_rm(memory, 0, count, -1) ||
+                            llama_memory_seq_pos_max(memory, 0) != count - 1) {
+                        throw std::runtime_error("Failed to isolate rubric prefix");
+                    }
+                }
+            }
             std::string fallback;
             if (config.batched) {
                 const size_t prefix = batched_prefix_tokens(questions);
@@ -880,7 +939,7 @@ int main(int argc, char ** argv) {
                         reuse_mode, cached_prefix));
                 }
             }
-            const json response = {
+            json response = {
                 {"type", "result"},
                 {"id", correlation_id},
                 {"model_sha256", config.model_sha256},
@@ -891,6 +950,10 @@ int main(int argc, char ** argv) {
                 {"batched_fallback", fallback.empty() ? json() : json(fallback)},
                 {"questions", results},
             };
+            if (!prepared_id.empty()) {
+                response["prepared_id"] = prepared_id;
+                response["prefix_tokens"] = resident.size();
+            }
             const std::string serialized = response.dump();
             if (serialized.size() > MAX_PROTOCOL_BYTES) {
                 throw std::runtime_error("Protocol response exceeds size limit");
