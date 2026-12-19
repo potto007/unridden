@@ -17,6 +17,7 @@ from unridden.api.backend import BackendRequestError
 from unridden.api.compiler import CompiledBatch
 from unridden.api.native.build import TESTED_LLAMA_REVISION
 from unridden.api.schema import (
+    MUSE_GLIMMER_MODEL_ID,
     QWEN4_MODEL_ID,
     BackendProfile,
     DecisionRequest,
@@ -124,15 +125,14 @@ BATCHED_PROFILE = PROFILE.model_copy(
 class BatchedBackend(DeterministicBackend):
     """A batched worker that may be told to decline a request."""
 
-    def __init__(self, *, fallback: bool = False) -> None:
-        super().__init__()
+    def __init__(
+        self,
+        profile: BackendProfile = BATCHED_PROFILE,
+        *,
+        fallback: bool = False,
+    ) -> None:
+        super().__init__(profile)
         self.fallback = fallback
-
-    async def start(self) -> BackendProfile:
-        self.started += 1
-        self.profile = BATCHED_PROFILE
-        self.ready = True
-        return BATCHED_PROFILE
 
     async def evaluate(
         self, batch: CompiledBatch, *, timeout: float
@@ -533,3 +533,86 @@ async def test_api_service_resolves_omitted_model_for_active_backend() -> None:
             await service.evaluate(wrong, diagnostics=False)
     finally:
         await service.close()
+
+
+@pytest.mark.asyncio
+async def test_muse_glimmer_routes_use_active_model_id() -> None:
+    muse_profile = PROFILE.model_copy(update={"model_id": MUSE_GLIMMER_MODEL_ID})
+    async with client_for(DeterministicBackend(muse_profile)) as client:
+        health = await client.get("/health")
+        models = await client.get("/v1/models")
+        explicit_decisions = await client.post(
+            "/v1/decisions", json=REQUEST | {"model": MUSE_GLIMMER_MODEL_ID}
+        )
+        explicit_alias = await client.post(
+            "/v1/systemone", json=REQUEST | {"model": MUSE_GLIMMER_MODEL_ID}
+        )
+        omitted_decisions = await client.post("/v1/decisions", json=REQUEST)
+        omitted_alias = await client.post("/v1/systemone", json=REQUEST)
+        wrong_gemma = await client.post(
+            "/v1/decisions", json=REQUEST | {"model": "local-gemma-unridden-v1"}
+        )
+        wrong_qwen4 = await client.post(
+            "/v1/systemone", json=REQUEST | {"model": QWEN4_MODEL_ID}
+        )
+
+    assert health.status_code == 200
+    assert health.json() == {"status": "ok", "model": MUSE_GLIMMER_MODEL_ID}
+    assert models.json()["models"][0]["id"] == MUSE_GLIMMER_MODEL_ID
+    assert explicit_decisions.status_code == 200, explicit_decisions.text
+    assert explicit_decisions.json()["model"] == MUSE_GLIMMER_MODEL_ID
+    assert explicit_alias.status_code == 200, explicit_alias.text
+    assert explicit_alias.json() == explicit_decisions.json()
+    assert omitted_decisions.status_code == 200, omitted_decisions.text
+    assert omitted_decisions.json() == explicit_decisions.json()
+    assert omitted_alias.status_code == 200, omitted_alias.text
+    assert omitted_alias.json() == explicit_decisions.json()
+    assert wrong_gemma.status_code == 404
+    assert wrong_gemma.json()["error"]["code"] == "unknown_model"
+    assert wrong_qwen4.status_code == 404
+    assert wrong_qwen4.json()["error"]["code"] == "unknown_model"
+
+
+@pytest.mark.asyncio
+async def test_muse_glimmer_batched_routes_report_evaluation_and_model_id() -> None:
+    muse_batched_profile = BATCHED_PROFILE.model_copy(
+        update={"model_id": MUSE_GLIMMER_MODEL_ID}
+    )
+    async with client_for(BatchedBackend(muse_batched_profile)) as client:
+        models = await client.get("/v1/models")
+        batched = await client.post("/v1/decisions", json=REQUEST)
+    async with client_for(
+        BatchedBackend(muse_batched_profile, fallback=True)
+    ) as client:
+        declined = await client.post(
+            "/v1/systemone", json=REQUEST | {"model": MUSE_GLIMMER_MODEL_ID}
+        )
+
+    profile = models.json()["models"][0]
+    assert profile["id"] == MUSE_GLIMMER_MODEL_ID
+    assert profile["runtime"]["batched"] is True
+    assert batched.status_code == 200, batched.text
+    assert batched.json()["model"] == MUSE_GLIMMER_MODEL_ID
+    assert batched.json()["evaluation"] == {"mode": "batched"}
+    assert declined.status_code == 200, declined.text
+    assert declined.json()["model"] == MUSE_GLIMMER_MODEL_ID
+    assert declined.json()["evaluation"] == {
+        "mode": "sequential",
+        "fallback": "context",
+    }
+
+
+@pytest.mark.asyncio
+async def test_gemma_routes_reject_explicit_muse_glimmer_model_id() -> None:
+    async with client_for(DeterministicBackend()) as client:
+        decisions = await client.post(
+            "/v1/decisions", json=REQUEST | {"model": MUSE_GLIMMER_MODEL_ID}
+        )
+        alias = await client.post(
+            "/v1/systemone", json=REQUEST | {"model": MUSE_GLIMMER_MODEL_ID}
+        )
+
+    assert decisions.status_code == 404
+    assert decisions.json()["error"]["code"] == "unknown_model"
+    assert alias.status_code == 404
+    assert alias.json()["error"]["code"] == "unknown_model"
