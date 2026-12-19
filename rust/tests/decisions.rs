@@ -1,7 +1,13 @@
 #![cfg(unix)]
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{fs, os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 use tempfile::{TempDir, tempdir};
 use unridden::{CAPABILITY, Engine, GLIMMER, NativeConfig, Options};
 
@@ -9,13 +15,27 @@ fn hash(v: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(v))
 }
 
+const SCRIPT: &[u8] = include_bytes!("worker.py");
+
+fn shared_worker() -> &'static PathBuf {
+    static WORKER: OnceLock<(TempDir, PathBuf)> = OnceLock::new();
+    &WORKER
+        .get_or_init(|| {
+            let dir = tempdir().unwrap();
+            let path = dir.path().join("worker");
+            fs::write(&path, SCRIPT).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            (dir, path)
+        })
+        .1
+}
+
 fn fixture(prepared: bool) -> (TempDir, NativeConfig) {
     let dir = tempdir().unwrap();
     let root = dir.path();
     let worker = root.join("worker");
-    let script = include_bytes!("worker.py");
-    fs::write(&worker, script).unwrap();
-    fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+    let script = SCRIPT;
+    fs::hard_link(shared_worker(), &worker).unwrap();
     let model = root.join("model");
     fs::write(&model, GLIMMER).unwrap();
     let inventory = json!({"lib": hash(b"fixture")});
