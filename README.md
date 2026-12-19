@@ -17,6 +17,11 @@ It is not a chat model, not a text generator, and not a drop-in replacement for
 a hosted service. It runs one llama.cpp child process on your own machine,
 answers one request at a time, and never samples or appends a token.
 
+**Rust integration.** [Link the library or run the standalone server](docs/rust.md).
+The same Rust engine serves embedded callers and HTTP. The guide covers
+prepared rubrics, snapshot profiles, the context gateway and migration
+checks against Python.
+
 ## Why Unridden
 
 Jonathan Haidt describes the mind as a rider on an elephant: the elephant is the
