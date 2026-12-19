@@ -6,14 +6,14 @@ body:
     attributes:
       value: |
         Report suspected vulnerabilities through
-        [private vulnerability reporting](https://github.com/potto007/unridden/security/advisories/new),
-        not this public form. See the [security policy](https://github.com/potto007/unridden/security/policy).
+        [private vulnerability reporting](https://github.com/OttoOps/unridden/security/advisories/new),
+        not this public form. See the [security policy](https://github.com/OttoOps/unridden/security/policy).
 
         Search existing issues first. Remove API keys, machine-specific
         absolute paths, and personal data from payloads and logs before
         posting them, and do not include measurements of any third-party
         hosted API.
-        Participation follows the [Code of Conduct](https://github.com/potto007/unridden/blob/main/.github/CODE_OF_CONDUCT.md).
+        Participation follows the [Code of Conduct](https://github.com/OttoOps/unridden/blob/main/.github/CODE_OF_CONDUCT.md).
   - type: input
     id: version
     attributes:

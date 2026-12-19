@@ -11,7 +11,7 @@ decisions had 46–49 ms median compute time across four games on an RTX 5090.
 That includes controller work and is not a general API latency claim. See the
 [measured results](#measured-results) for outcomes and limits.
 
-**Watch the Tetris demo:** [recorded simulator runs on YouTube](https://youtu.be/2_xU7iGI7xI). [Explore all twelve corrected games](https://potto007.github.io/unridden/).
+**Watch the Tetris demo:** [recorded simulator runs on YouTube](https://youtu.be/2_xU7iGI7xI). [Explore all twelve corrected games](https://ottoops.com/unridden/).
 
 It is not a chat model, not a text generator, and not a drop-in replacement for
 a hosted service. It runs one llama.cpp child process on your own machine,
@@ -180,7 +180,7 @@ for the measured speed and accuracy tradeoff. These commands run from the
 repository root:
 
 ```bash
-git clone https://github.com/potto007/unridden.git
+git clone https://github.com/OttoOps/unridden.git
 cd unridden
 ```
 
@@ -282,7 +282,7 @@ a CUDA 13 driver:
 
 ```bash
 docker run --gpus all -p 8090:8090 -v "$PWD/models:/models:ro" \
-  ghcr.io/potto007/unridden:latest-cuda13
+  ghcr.io/ottoops/unridden:latest-cuda13
 ```
 
 The E4B commands override the model path. Both models use `ApiConfig`'s

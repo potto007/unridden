@@ -86,14 +86,14 @@ and personal data out of code, fixtures, docs, and issue text.
 
 ## Find or propose work
 
-Search [existing issues](https://github.com/potto007/unridden/issues)
+Search [existing issues](https://github.com/OttoOps/unridden/issues)
 before opening one. Describe the problem you want to solve and how someone can
 reproduce it. For a substantial feature or a change to the HTTP contract or
 the worker protocol, discuss the approach in an issue before implementing it.
 Small fixes and documentation changes can go straight to a pull request.
 
-Issues labeled [good first issue](https://github.com/potto007/unridden/labels/good%20first%20issue)
-or [help wanted](https://github.com/potto007/unridden/labels/help%20wanted)
+Issues labeled [good first issue](https://github.com/OttoOps/unridden/labels/good%20first%20issue)
+or [help wanted](https://github.com/OttoOps/unridden/labels/help%20wanted)
 are places to look for work. Comment on an issue you plan to take so others
 can coordinate with you. New bug reports and feature requests start with
 `needs-triage`; maintainers handle the triage labels.
@@ -110,7 +110,7 @@ Fork the repository, clone your fork, and create a branch for your change:
 ```sh
 git clone https://github.com/YOUR_USERNAME/unridden.git
 cd unridden
-git remote add upstream https://github.com/potto007/unridden.git
+git remote add upstream https://github.com/OttoOps/unridden.git
 git switch -c fix/describe-the-change
 uv sync --dev
 ```
@@ -157,7 +157,7 @@ checkout and a matching build. Use the direct compile above when you only want
 the helper test.
 
 When a change makes or reverses an architecture decision, add an ADR under
-`docs/decisions`. Supersede accepted ADRs rather than editing them.
+`docs/adr`. Supersede accepted ADRs rather than editing them.
 
 For documentation-only changes, check examples and links and say that no code
 tests were needed.
@@ -168,7 +168,7 @@ tests were needed.
    `fix: reject an empty choice label set`, within 50 characters. When a
    commit addresses an issue, add its trailer with
    `git commit -s --trailer "Github-Issue:#123"`.
-2. Push your branch to your fork and open a PR against `potto007/unridden`'s
+2. Push your branch to your fork and open a PR against `OttoOps/unridden`'s
    `main` branch. Draft PRs are useful for work that needs early feedback.
 3. Explain the change, link the issue, and list the checks you ran. Use
    `Closes #123` only when the PR fully addresses that issue.

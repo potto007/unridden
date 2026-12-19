@@ -7,6 +7,7 @@ against real bytes on disk.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import shutil
@@ -30,7 +31,9 @@ from unridden.api.native.bundle import (
 from unridden.api.native.fetch import (
     CHECKSUM_FILE,
     DEFAULT_OUTPUTS,
+    RELEASE_REPOSITORY,
     FetchError,
+    add_arguments,
     detect_flavor,
     fetch,
     parse_checksums,
@@ -135,7 +138,7 @@ def test_a_verified_bundle_lands_where_the_api_looks(
         output=output,
         flavor="cuda13",
         requested_version=VERSION,
-        repository="potto007/unridden",
+        repository=RELEASE_REPOSITORY,
         require_attestation=False,
     )
 
@@ -160,7 +163,7 @@ def test_a_checksum_that_does_not_match_installs_nothing(
             output=output,
             flavor="cuda13",
             requested_version=VERSION,
-            repository="potto007/unridden",
+            repository=RELEASE_REPOSITORY,
             require_attestation=False,
         )
 
@@ -180,7 +183,7 @@ def test_a_flavor_the_release_does_not_publish_is_named(
             output=tmp_path / "api-worker",
             flavor="cuda13",
             requested_version=VERSION,
-            repository="potto007/unridden",
+            repository=RELEASE_REPOSITORY,
             require_attestation=False,
         )
 
@@ -195,7 +198,7 @@ def test_a_missing_gh_warns_but_requiring_attestation_refuses(
             output=tmp_path / "strict",
             flavor="cpu",
             requested_version=VERSION,
-            repository="potto007/unridden",
+            repository=RELEASE_REPOSITORY,
             require_attestation=True,
         )
     assert not (tmp_path / "strict").exists()
@@ -204,7 +207,7 @@ def test_a_missing_gh_warns_but_requiring_attestation_refuses(
         output=tmp_path / "lenient",
         flavor="cpu",
         requested_version=VERSION,
-        repository="potto007/unridden",
+        repository=RELEASE_REPOSITORY,
         require_attestation=False,
     )
     assert result["attested"] is False
@@ -220,7 +223,7 @@ def test_a_failing_attestation_is_a_warning_unless_it_was_required(
             output=tmp_path / "strict",
             flavor="cpu",
             requested_version=VERSION,
-            repository="potto007/unridden",
+            repository=RELEASE_REPOSITORY,
             require_attestation=True,
         )
 
@@ -229,7 +232,7 @@ def test_a_failing_attestation_is_a_warning_unless_it_was_required(
         output=tmp_path / "attested",
         flavor="cpu",
         requested_version=VERSION,
-        repository="potto007/unridden",
+        repository=RELEASE_REPOSITORY,
         require_attestation=False,
     )
     assert result["attested"] is True
@@ -247,7 +250,7 @@ def test_an_existing_output_is_never_written_over(
             output=taken,
             flavor="cpu",
             requested_version=VERSION,
-            repository="potto007/unridden",
+            repository=RELEASE_REPOSITORY,
             require_attestation=False,
         )
 
@@ -330,7 +333,7 @@ def test_a_snapshot_bundle_is_fetched_by_kind(
         kind="snapshot-worker",
         flavor="cuda13",
         requested_version=VERSION,
-        repository="potto007/unridden",
+        repository=RELEASE_REPOSITORY,
         require_attestation=False,
     )
 
@@ -352,6 +355,13 @@ def test_the_default_outputs_are_where_apiconfig_looks() -> None:
     )
 
 
+def test_the_default_release_repository_points_at_ottoops() -> None:
+    assert RELEASE_REPOSITORY == "OttoOps/unridden"
+    parser = argparse.ArgumentParser()
+    add_arguments(parser)
+    assert parser.parse_args([]).repository == "OttoOps/unridden"
+
+
 def test_apple_silicon_installs_the_metal_bundle(
     tmp_path: Path,
     offline_release: Path,
@@ -371,7 +381,7 @@ def test_apple_silicon_installs_the_metal_bundle(
         output=output,
         flavor=None,
         requested_version=VERSION,
-        repository="potto007/unridden",
+        repository=RELEASE_REPOSITORY,
         require_attestation=False,
     )
 
@@ -405,7 +415,7 @@ def test_an_unsupported_host_is_refused_before_any_download(
             output=tmp_path / "api-worker",
             flavor=None,
             requested_version=VERSION,
-            repository="potto007/unridden",
+            repository=RELEASE_REPOSITORY,
             require_attestation=False,
         )
     assert not (tmp_path / "api-worker").exists()
@@ -422,7 +432,7 @@ def test_the_snapshot_worker_stays_linux_only(
             kind="snapshot-worker",
             flavor=None,
             requested_version=VERSION,
-            repository="potto007/unridden",
+            repository=RELEASE_REPOSITORY,
             require_attestation=False,
         )
 
@@ -445,7 +455,7 @@ def test_a_flavor_for_another_platform_is_refused(
             output=tmp_path / "api-worker",
             flavor=flavor,
             requested_version=VERSION,
-            repository="potto007/unridden",
+            repository=RELEASE_REPOSITORY,
             require_attestation=False,
         )
 
@@ -518,7 +528,7 @@ def test_a_bundle_that_is_not_what_its_name_says_is_not_installed(
             output=output,
             flavor=flavor,
             requested_version=VERSION,
-            repository="potto007/unridden",
+            repository=RELEASE_REPOSITORY,
             require_attestation=False,
         )
 
@@ -550,7 +560,7 @@ def test_a_directory_that_appears_during_the_fetch_is_left_alone(
             output=output,
             flavor="cpu",
             requested_version=VERSION,
-            repository="potto007/unridden",
+            repository=RELEASE_REPOSITORY,
             require_attestation=False,
         )
 
@@ -570,7 +580,7 @@ def test_an_output_name_at_the_filename_limit_still_installs(
         output=output,
         flavor="cpu",
         requested_version=VERSION,
-        repository="potto007/unridden",
+        repository=RELEASE_REPOSITORY,
         require_attestation=False,
     )
 
