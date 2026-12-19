@@ -3,6 +3,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use unridden::{Engine, NativeConfig};
 
 #[derive(Parser)]
+#[command(name = "unridden-server", version)]
 struct Args {
     #[arg(long, requires = "no_v1")]
     gateway: bool,

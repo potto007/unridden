@@ -40,9 +40,6 @@ jobs:
   rust:
     name: Rust library and Python parity
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: rust
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v10.2.0
@@ -53,7 +50,6 @@ jobs:
       - run: cargo +1.95.0 test --locked --all-features
       - run: cargo +1.95.0 build --locked --features server --bins --examples
       - name: Compare Python and Rust with CPU fixtures
-        working-directory: .
         run: |
           uv sync --frozen --dev --python 3.12
           uv run --no-sync python -m pytest -q rust/tests

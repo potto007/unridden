@@ -153,7 +153,7 @@ def main() -> None:
     parser.add_argument("--model", type=Path)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument(
-        "--binary", type=Path, default=ROOT / "rust/target/debug/examples/parity"
+        "--binary", type=Path, default=ROOT / "target/debug/examples/parity"
     )
     args = parser.parse_args()
     if not args.binary.is_file():
@@ -161,7 +161,7 @@ def main() -> None:
     if args.fixture:
         from rust.tests.test_parity import fixture
 
-        with tempfile.TemporaryDirectory(dir=ROOT / "rust/target") as tmp:
+        with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
             path = Path(tmp)
             m = fixture(path, MUSE_GLIMMER_MODEL_ID, False)
             m["prepared_capability"] = "rubric-prefix-v1"
