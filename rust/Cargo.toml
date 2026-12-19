@@ -1,0 +1,28 @@
+[package]
+name = "unridden"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+description = "Local non-generative decisions over a supervised llama.cpp worker"
+
+[features]
+server = ["dep:axum", "dep:clap", "tokio/net", "tokio/signal", "tokio/rt-multi-thread"]
+
+[[bin]]
+name = "unridden-server"
+path = "src/main.rs"
+required-features = ["server"]
+
+[dependencies]
+axum = {version = "0.8", optional = true}
+clap = {version = "4", features = ["derive"], optional = true}
+serde = {version = "1", features = ["derive"]}
+serde_json = {version = "1", features = ["preserve_order","float_roundtrip"]}
+sha2 = "0.10"
+tokio = {version = "1", features = ["process","sync","time","rt","macros","io-util"]}
+uuid = {version = "1", features = ["v4"]}
+
+[dev-dependencies]
+tower = {version = "0.5", features = ["util"]}
+tempfile = "3"

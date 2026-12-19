@@ -25,3 +25,5 @@ outputs/
 # Packed worker bundles, which the release workflow builds and uploads
 dist/
 *.tar.gz
+
+/rust/target/
