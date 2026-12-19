@@ -1,6 +1,6 @@
 # Embedding Unridden and migrating the server
 
-The [Rust crate](../rust/Cargo.toml) owns prompt compilation, validation,
+The [Rust crate](../Cargo.toml) owns prompt compilation, validation,
 probability mapping, served calibration, snapshot orchestration and worker
 supervision. The standalone binary enables the optional `server` feature.
 Both paths use an owned, resident C++ process per enabled backend. No Python
@@ -10,13 +10,13 @@ the process boundary.
 
 ## Link the library
 
-Use Rust 1.95 or later. Add a relative path to a checkout you control.
-When consuming through Git, pin a published commit that contains the crate.
-The example assumes the host and Unridden are sibling checkouts.
+Use Rust 1.95 or later. The crate is not on crates.io. Depend on a release
+tag, or on a path to a checkout you control. Its version matches the
+Unridden release and the worker bundles published with it.
 
 ```toml
 [dependencies]
-unridden = { path = "../unridden/rust" }
+unridden = { git = "https://github.com/OttoOps/unridden", tag = "v0.6.0" }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt", "macros"] }
 ```
@@ -71,7 +71,7 @@ See the [complete embedded example](../rust/examples/embedded.rs). Run it
 with a CPU-compatible bundle and model.
 
 ```sh
-cargo run --release --manifest-path rust/Cargo.toml --example embedded -- \
+cargo run --release --example embedded -- \
   "$BUNDLE/build.json" "$MODEL"
 ```
 
@@ -126,8 +126,8 @@ relocatable manifests. A supplied `--worker` must resolve to the manifest
 executable. The default log for native stderr is `/tmp/llama-server.log`.
 
 ```sh
-cargo build --locked --release --manifest-path rust/Cargo.toml --features server
-rust/target/release/unridden-server --manifest "$BUNDLE/build.json" \
+cargo build --locked --release --features server
+target/release/unridden-server --manifest "$BUNDLE/build.json" \
   --model-path "$MODEL" --model-sha256 "$MODEL_SHA256" --port 8090
 ```
 
@@ -194,8 +194,8 @@ Run the CPU suite from the repository root.
 
 ```sh
 uv sync --frozen --dev
-cargo test --locked --manifest-path rust/Cargo.toml --all-features
-cargo build --locked --manifest-path rust/Cargo.toml --features server --bins --examples
+cargo test --locked --all-features
+cargo build --locked --features server --bins --examples
 uv run --no-sync python -m pytest -q rust/tests
 uv run --no-sync python -m scripts.unridden.rust_parity --fixture
 ```
@@ -209,9 +209,9 @@ GGUF files. The check loads one worker at a time and compares raw logits
 exactly.
 
 ```sh
-cargo build --locked --release --manifest-path rust/Cargo.toml --example parity
+cargo build --locked --release --example parity
 uv run --no-sync python -m scripts.unridden.rust_parity --allow-gpu \
-  --binary rust/target/release/examples/parity \
+  --binary target/release/examples/parity \
   --manifest "$BUNDLE/build.json" --model "$MODEL"
 ```
 

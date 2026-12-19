@@ -22,7 +22,7 @@ from unridden.api.schema import MODEL_ID, MUSE_GLIMMER_MODEL_ID, QWEN4_MODEL_ID
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER = Path(
-    os.getenv("UNRIDDEN_TEST_SERVER", ROOT / "rust/target/debug/unridden-server")
+    os.getenv("UNRIDDEN_TEST_SERVER", ROOT / "target/debug/unridden-server")
 ).resolve()
 Row = dict[str, Any]
 CHOICE = {
