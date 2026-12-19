@@ -1,0 +1,9 @@
+[workspace]
+git_only = true
+git_tag_name = "v{{ version }}"
+git_release_enable = false
+release_always = false
+semver_check = false
+features_always_increment_minor = true
+pr_name = "chore: release v{{ version }}"
+pr_labels = ["release"]
