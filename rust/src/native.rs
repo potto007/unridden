@@ -130,6 +130,7 @@ fn verify(c: &NativeConfig, snapshot: Option<&str>) -> Result<Install> {
         c.ubatch_size,
         c.threads,
         c.max_questions,
+        c.batched_context,
         c.max_request_bytes,
         c.max_response_bytes,
     ]

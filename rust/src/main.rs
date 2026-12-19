@@ -59,9 +59,9 @@ struct Args {
     request_timeout: f64,
     #[arg(long, default_value_t = 600.0)]
     startup_timeout: f64,
-    #[arg(long)]
+    #[arg(long, conflicts_with = "no_v1")]
     calibration_table: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(long, requires = "calibration_table")]
     gate_config: Option<PathBuf>,
 }
 

@@ -80,6 +80,7 @@ async def pair(
     batched: bool = False,
     host_bytes: int = 2**31,
     gateway: bool = False,
+    combined: bool = False,
 ) -> AsyncIterator[tuple[httpx.AsyncClient, httpx.AsyncClient]]:
     m = fixture(path, model, bool(profile))
     sock = path / "s"
@@ -128,8 +129,9 @@ async def pair(
         )
         args += ["--calibration-table", str(table), "--gate-config", str(gate)]
     if profile:
+        if not combined:
+            args += ["--no-v1"]
         args += [
-            "--no-v1",
             "--snapshots",
             "--snapshot-profile",
             profile,
@@ -149,7 +151,7 @@ async def pair(
         batched=batched,
         calibration_table_path=table if calibrate else None,
         gate_config_path=gate if calibrate else None,
-        v1_enabled=not profile,
+        v1_enabled=not profile or combined,
         snapshots_enabled=bool(profile),
         snapshot_worker_path=worker,
         snapshot_manifest_path=manifest,
@@ -716,3 +718,33 @@ async def test_snapshot_crash(tmp_path: Path) -> None:
             assert baseline.json()["answers"] == recovered.json()["answers"]
             failures.append([crash.json(), health.json()])
         equal(*failures)
+
+
+@pytest.mark.parametrize("combined", [True, False])
+async def test_modes(tmp_path: Path, combined: bool) -> None:
+    async with pair(tmp_path, profile="full-v1", combined=combined) as clients:
+        for path in ["/health", "/v1/models", "/v2/models"]:
+            equal(*[(await c.get(path)).json() for c in clients])
+        for path in ["/v1/decisions", "/v1/systemone"]:
+            for payload, expected in [(BODY, 200 if combined else 529), ({}, 422)]:
+                replies = [await c.post(path, json=payload) for c in clients]
+                assert [r.status_code for r in replies] == [expected, expected]
+                equal(*[r.json() for r in replies])
+
+
+@pytest.mark.parametrize("fault", ["crash", "junk", "wrong"])
+async def test_v1_worker_loss(tmp_path: Path, fault: str) -> None:
+    async with pair(tmp_path) as clients:
+        for path, status in [
+            ("/v1/decisions", 500),
+            ("/health", 529),
+            ("/v1/systemone", 529),
+        ]:
+            responses = [
+                await c.get(path)
+                if path == "/health"
+                else await c.post(path, json=BODY | {"questions": {fault: CHOICE}})
+                for c in clients
+            ]
+            assert [r.status_code for r in responses] == [status, status]
+            equal(*[r.json() for r in responses])

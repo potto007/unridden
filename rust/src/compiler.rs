@@ -231,3 +231,20 @@ pub(crate) fn questions(v: &Value, labels: &[Value], limit: usize) -> Result<Vec
         .map(|(id, q)| Question::parse(id, q, labels, &format!("body.questions.{id}")))
         .collect()
 }
+
+pub(crate) fn decision(
+    request: &Value,
+    labels: &[Value],
+    limit: usize,
+) -> Result<(String, Vec<Question>)> {
+    fields(request, "model state questions", "body")?;
+    if request.get("model").is_some_and(|v| !v.is_string()) {
+        return Err(invalid("body.model"));
+    }
+    let state = render(
+        request.get("state").ok_or_else(|| invalid("body.state"))?,
+        "body.state",
+        false,
+    )?;
+    Ok((state, questions(&request["questions"], labels, limit)?))
+}

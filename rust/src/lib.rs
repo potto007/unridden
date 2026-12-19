@@ -289,24 +289,15 @@ impl Engine {
 
     pub async fn decide(&self, request: Value, options: Options) -> Result<Value> {
         self.bounds(&request)?;
-        fields(&request, "model state questions", "body")?;
-        let state = render(
-            request.get("state").ok_or_else(|| invalid("body.state"))?,
-            "body.state",
-            false,
-        )?;
-        let qs = questions(
-            &request["questions"],
+        let (state, qs) = decision(
+            &request,
             alphabet(&self.profile)?,
             self.config.max_questions,
         )?;
-        if let Some(model) = request.get("model") {
-            if !model.is_string() {
-                return Err(invalid("body.model"));
-            }
-            if model != &self.profile["model_id"] {
-                return Err(unknown());
-            }
+        if let Some(model) = request.get("model")
+            && model != &self.profile["model_id"]
+        {
+            return Err(unknown());
         }
         self.run(&qs, &state, options, None).await
     }

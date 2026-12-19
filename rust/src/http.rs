@@ -116,6 +116,22 @@ fn v1_routes<S: Clone + Send + Sync + 'static>(engine: Arc<Engine>) -> Router<S>
         .with_state(engine)
 }
 
+async fn disabled_v1(
+    State(s): State<Arc<Snapshots>>,
+    Query(q): Query<HashMap<String, String>>,
+    req: Request,
+) -> Result<Json<Value>> {
+    let r = body(req, s.max_request_bytes()).await?;
+    flag(&q, "diagnostics")?;
+    flag(&q, "probe")?;
+    if let Err(err) = crate::compiler::decision(&r, crate::mapping::alphabet(s.profile())?, 32)
+        && err.code == "invalid_request"
+    {
+        return Err(err);
+    }
+    Err(unavailable())
+}
+
 pub fn snapshot_router(v1: Option<Arc<Engine>>, snap: Arc<Snapshots>) -> Router {
     let primary = v1.clone();
     let backend = snap.clone();
@@ -129,7 +145,7 @@ pub fn snapshot_router(v1: Option<Arc<Engine>>, snap: Arc<Snapshots>) -> Router 
     let app = if let Some(engine) = v1 {
         v1_routes(engine)
     } else {
-        let disabled = post(|| async { unavailable() });
+        let disabled = post(disabled_v1);
         Router::new()
             .route("/v1/models", get(|| async { Json(json!({"models": []})) }))
             .route("/v1/decisions", disabled.clone())
