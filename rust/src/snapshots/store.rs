@@ -14,9 +14,11 @@ fn now() -> f64 {
         .unwrap_or_default()
         .as_secs_f64()
 }
+
 pub(super) fn new_id() -> String {
     format!("snap_{}", Uuid::new_v4().simple())
 }
+
 fn valid_id(s: &str) -> bool {
     s.len() == 37
         && s.starts_with("snap_")
@@ -24,6 +26,7 @@ fn valid_id(s: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Record {
@@ -68,13 +71,15 @@ pub(super) struct Origin {
     pub persistence: String,
     pub ttl: u64,
 }
+
 fn layers(p: &Value) -> Value {
     if p["split_block"].is_null() {
-        json!({"lower":[0,p["n_layer"]]})
+        json!({"lower": [0, p["n_layer"]]})
     } else {
-        json!({"lower":[0,18],"upper":[18,30]})
+        json!({"lower": [0, 18], "upper": [18, 30]})
     }
 }
+
 fn row_bytes(row: &Value) -> Result<u64> {
     strict(
         row,
@@ -90,6 +95,7 @@ fn row_bytes(row: &Value) -> Result<u64> {
                 .ok_or_else(internal)
         })
 }
+
 impl Record {
     pub fn from_row(p: &Value, row: &Value, id: &str, depth: u64, o: Origin) -> Result<Self> {
         let host_bytes = row_bytes(row)?;
@@ -134,13 +140,19 @@ impl Record {
             tick: 0,
         })
     }
+
     pub fn public(&self, metadata: bool) -> Value {
         let caps = if self.profile == SPLIT && self.completed_blocks == 18 {
             json!(["continue", "promote", "inspect"])
         } else {
             json!(["continue", "inspect"])
         };
-        let mut v = json!({"id":self.snapshot_id,"completed_blocks":self.completed_blocks,"boundary":self.boundary,"capabilities":caps});
+        let mut v = json!({
+            "id": self.snapshot_id,
+            "completed_blocks": self.completed_blocks,
+            "boundary": self.boundary,
+            "capabilities": caps
+        });
         if let Some(p) = &self.parent {
             v["parent"] = json!(p)
         }
@@ -156,9 +168,11 @@ impl Record {
         }
         v
     }
+
     fn refs(&self) -> impl Iterator<Item = &String> {
         self.parent.iter().chain(self.context_parent.iter())
     }
+
     pub fn branch(&self, text: &str) -> Result<Value> {
         let mut m = self.messages.clone();
         if self.boundary == "context" {
@@ -166,15 +180,27 @@ impl Record {
                 json!(m[0]["content"].as_str().ok_or_else(internal)?.to_owned() + text);
         } else {
             let a = m.as_array_mut().ok_or_else(internal)?;
-            a.push(json!({"role":"assistant","content":self.answer_prefix.trim_end_matches('\n')}));
-            a.push(json!({"role":"user","content":text}));
+            a.push(
+                json!({"role": "assistant", "content": self.answer_prefix.trim_end_matches('\n')}),
+            );
+            a.push(json!({"role": "user", "content": text}));
         }
         Ok(m)
     }
 }
+
 fn io<T>(r: std::io::Result<T>) -> Result<T> {
     r.map_err(|_| internal())
 }
+
+async fn verify_files(dir: &Path, files: &Value) -> Result<(Value, u64)> {
+    let dir = dir.to_owned();
+    let files = files.clone();
+    tokio::task::spawn_blocking(move || checked_files(&dir, &files, true))
+        .await
+        .map_err(|_| internal())?
+}
+
 fn checked_files(dir: &Path, files: &Value, verify: bool) -> Result<(Value, u64)> {
     let mut sums = json!({});
     let mut size = 0u64;
@@ -210,10 +236,11 @@ pub(super) struct Store {
     records: HashMap<String, Record>,
     tick: u64,
 }
+
 impl Store {
     pub fn open(c: &SnapshotConfig, p: &Value) -> Result<Self> {
-        let root = c.store.clone();
-        io(fs::create_dir_all(&root))?;
+        io(fs::create_dir_all(&c.store))?;
+        let root = io(c.store.canonicalize())?;
         let mut records = HashMap::new();
         for item in io(fs::read_dir(&root))? {
             let item = io(item)?;
@@ -282,6 +309,7 @@ impl Store {
             tick: 0,
         })
     }
+
     pub fn get(&mut self, id: &str) -> Result<Record> {
         let r = self
             .records
@@ -292,15 +320,18 @@ impl Store {
         r.tick = self.tick;
         Ok(r.clone())
     }
+
     pub fn promotion(&self, id: &str) -> Option<String> {
         self.records
             .values()
             .find(|r| r.promotion_of.as_deref() == Some(id) && r.expires_at > now())
             .map(|r| r.snapshot_id.clone())
     }
+
     fn referenced(&self, id: &str) -> bool {
         self.records.values().any(|r| r.refs().any(|p| p == id))
     }
+
     pub async fn expire(&mut self, w: &mut Worker) -> Result<()> {
         while let Some(id) = self
             .records
@@ -312,6 +343,7 @@ impl Store {
         }
         Ok(())
     }
+
     pub async fn delete(&mut self, w: &mut Worker, id: &str) -> Result<u64> {
         let r = self.records.get(id).ok_or_else(missing)?;
         if self.referenced(id) {
@@ -332,6 +364,7 @@ impl Store {
         self.records.remove(id);
         Ok(freed)
     }
+
     async fn reserve(
         &mut self,
         w: &mut Worker,
@@ -393,6 +426,7 @@ impl Store {
         }
         Ok(())
     }
+
     async fn persist(&self, w: &mut Worker, r: &mut Record) -> Result<()> {
         let tmp = self.root.join(format!(".stage-{}", new_id()));
         let mut builder = fs::DirBuilder::new();
@@ -405,19 +439,17 @@ impl Store {
         let result = async {
             let saved = call(
                 w,
-                json!({"type":"save","snapshot_id":r.snapshot_id,"directory":tmp}),
+                json!({"type": "save", "snapshot_id": r.snapshot_id, "directory": tmp}),
                 "saved",
             )
             .await?;
             strict(&saved, "id type snapshot_id files")?;
             check(saved["snapshot_id"] == r.snapshot_id)?;
             r.files = saved["files"].clone();
-            checked_files(&tmp, &r.files, true)?;
+            verify_files(&tmp, &r.files).await?;
             let file = io(File::create_new(tmp.join("manifest.json")))?;
             serde_json::to_writer(&file, &r).map_err(|_| internal())?;
-            for entry in io(fs::read_dir(&tmp))? {
-                io(io(File::open(io(entry)?.path()))?.sync_all())?;
-            }
+            io(file.sync_all())?;
             io(io(File::open(&tmp))?.sync_all())?;
             io(fs::rename(&tmp, self.root.join(&r.snapshot_id)))?;
             io(io(File::open(&self.root))?.sync_all())
@@ -428,6 +460,7 @@ impl Store {
         }
         result
     }
+
     pub async fn register(&mut self, w: &mut Worker, mut rows: Vec<Record>) -> Result<()> {
         let mut pins = HashSet::new();
         let mut size = 0u64;
@@ -461,6 +494,7 @@ impl Store {
         }
         Ok(())
     }
+
     pub async fn restore(&mut self, w: &mut Worker, id: &str) -> Result<Record> {
         let r = self.get(id)?;
         if !r.resident {
@@ -469,13 +503,13 @@ impl Store {
                 !dir.is_symlink()
                     && read(&dir.join("manifest.json")).map_err(|_| internal())? == json!(r),
             )?;
-            let (files, bytes) = checked_files(&dir, &r.files, true)?;
+            let (files, bytes) = verify_files(&dir, &r.files).await?;
             let charge = bytes.max(r.host_bytes);
             self.reserve(w, charge, HashSet::from([id.to_owned()]))
                 .await?;
             let mut reply = call(
                 w,
-                json!({"type":"load","snapshot_id":id,"directory":dir,"files":files}),
+                json!({"type": "load", "snapshot_id": id, "directory": dir, "files": files}),
                 "loaded",
             )
             .await?;
@@ -497,8 +531,9 @@ impl Store {
         Ok(r)
     }
 }
+
 async fn drop_native(w: &mut Worker, id: &str) -> Result<u64> {
-    let r = call(w, json!({"type":"drop","snapshot_id":id}), "dropped").await?;
+    let r = call(w, json!({"type": "drop", "snapshot_id": id}), "dropped").await?;
     strict(&r, "type id snapshot_id freed_bytes")?;
     check(r["snapshot_id"] == id)?;
     r["freed_bytes"].as_u64().ok_or_else(internal)

@@ -29,6 +29,7 @@ pub struct SnapshotConfig {
     pub profile: String,
     pub reference: bool,
 }
+
 impl Default for SnapshotConfig {
     fn default() -> Self {
         Self {
@@ -44,26 +45,32 @@ impl Default for SnapshotConfig {
         }
     }
 }
+
 struct Session {
     w: Worker,
     store: Store,
 }
+
 struct Slot {
     session: Option<Session>,
     retry: Option<Instant>,
 }
+
 pub struct Snapshots {
     config: SnapshotConfig,
     p: Value,
     slot: Mutex<Slot>,
     depth: u64,
 }
+
 fn missing() -> Error {
     Error::new(404, "snapshot_not_found", "snapshot is unknown or expired")
 }
+
 fn down() -> Error {
     Error::new(529, "unavailable", "snapshot backend is unavailable")
 }
+
 fn followup() -> Error {
     Error::new(
         409,
@@ -71,6 +78,7 @@ fn followup() -> Error {
         "this snapshot cannot be continued",
     )
 }
+
 async fn call(w: &mut Worker, request: Value, expected: &str) -> Result<Value> {
     let r = w.call(request).await?;
     if r["type"] == "error" {
@@ -97,26 +105,32 @@ async fn call(w: &mut Worker, request: Value, expected: &str) -> Result<Value> {
     }
     Ok(r)
 }
+
 fn number(v: &Value) -> Result<f64> {
     v.as_f64().filter(|x| *x >= 0.).ok_or_else(internal)
 }
+
 fn count(v: &Value) -> Result<u64> {
     v.as_u64().ok_or_else(internal)
 }
+
 fn blocks(v: &Value) -> Result<(u64, u64)> {
     strict(v, "lower upper")?;
     Ok((count(&v["lower"])?, count(&v["upper"])?))
 }
+
 fn required<'a>(v: &'a Value, path: &str) -> Result<&'a str> {
     v.as_str()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| invalid(path))
 }
+
 fn range(v: &Value, lo: u64, hi: u64, path: &str) -> Result<u64> {
     v.as_u64()
         .filter(|x| (lo..=hi).contains(x))
         .ok_or_else(|| invalid(path))
 }
+
 fn model(r: &Value) -> Result<()> {
     if let Some(id) = r.get("model") {
         if !id.is_string() {
@@ -137,6 +151,7 @@ pub(super) enum Operation<'a> {
     Delete(&'a str),
     Vectors(&'a str, &'a str, u64, u64),
 }
+
 impl Snapshots {
     async fn launch(c: &SnapshotConfig) -> Result<(Session, Value)> {
         let mut args = vec![];
@@ -170,15 +185,22 @@ impl Snapshots {
                     p["split_block"] == 18 && p["n_layer"] == 30
                 } else {
                     p.get("split_block") == Some(&Value::Null)
+                        && !c.reference
+                        && p["steering_mode"] != true
                 })
                 && ["rider_mode", "steering_mode"]
                     .iter()
                     .all(|k| p.get(k).is_none_or(Value::is_boolean))
                 && p.get("early_head").is_none_or(|v| v == "none"),
         )?;
-        let store = Store::open(c, &p)?;
+        let config = c.clone();
+        let profile = p.clone();
+        let store = tokio::task::spawn_blocking(move || Store::open(&config, &profile))
+            .await
+            .map_err(|_| internal())??;
         Ok((Session { w, store }, p))
     }
+
     pub async fn start(config: SnapshotConfig) -> Result<Self> {
         if config.host_bytes == 0
             || !(1..=86400).contains(&config.default_ttl)
@@ -200,15 +222,19 @@ impl Snapshots {
             }),
         })
     }
+
     pub fn profile(&self) -> &Value {
         &self.p
     }
+
     pub fn max_request_bytes(&self) -> usize {
         self.config.native.max_request_bytes
     }
+
     fn split(&self) -> bool {
         self.config.profile == SPLIT
     }
+
     fn depths(&self) -> Vec<u64> {
         if self.split() {
             vec![18, self.depth]
@@ -216,9 +242,11 @@ impl Snapshots {
             vec![self.depth]
         }
     }
+
     fn mode(&self) -> &str {
         if self.split() { "split18-30" } else { "full" }
     }
+
     pub fn models(&self) -> Value {
         let (ops, vectors) = if self.split() {
             (
@@ -231,8 +259,30 @@ impl Snapshots {
                 json!(["final", "last_normalized"]),
             )
         };
-        json!({"models":[{"id":GEMMA,"profile":self.config.profile,"prompt_version":CONTEXT,"limits":{"context_tokens":self.p["context_size"],"checkpoints":self.depths(),"questions":32,"vector_rows":64,"host_bytes":self.config.host_bytes},"capabilities":{"operations":ops,"generation":false,"h18_steering":self.split()&&self.p["steering_mode"]==true,"early_head":"none","readout_blocks":[self.depth],"vectors":vectors}}]})
+        json!({
+            "models": [{
+                "id": GEMMA,
+                "profile": self.config.profile,
+                "prompt_version": CONTEXT,
+                "limits": {
+                    "context_tokens": self.p["context_size"],
+                    "checkpoints": self.depths(),
+                    "questions": 32,
+                    "vector_rows": 64,
+                    "host_bytes": self.config.host_bytes
+                },
+                "capabilities": {
+                    "operations": ops,
+                    "generation": false,
+                    "h18_steering": self.split()&&self.p["steering_mode"]==true,
+                    "early_head": "none",
+                    "readout_blocks": [self.depth],
+                    "vectors": vectors
+                }
+            }]
+        })
     }
+
     pub async fn close(&self) {
         let mut slot = self.slot.lock().await;
         slot.retry = None;
@@ -240,12 +290,14 @@ impl Snapshots {
             s.w.stop().await
         }
     }
+
     pub async fn health(&self) -> Result<Value> {
         if let Ok(mut slot) = self.slot.try_lock() {
             self.recover(&mut slot).await?
         }
-        Ok(json!({"status":"ok","model":GEMMA}))
+        Ok(json!({"status": "ok", "model": GEMMA}))
     }
+
     async fn recover(&self, slot: &mut Slot) -> Result<()> {
         if slot.session.as_mut().is_some_and(|s| s.w.alive()) {
             return Ok(());
@@ -262,28 +314,44 @@ impl Snapshots {
         slot.session = Some(s);
         Ok(())
     }
+
     pub async fn create(&self, r: Value) -> Result<Value> {
         self.run(Operation::Create(r)).await
     }
+
     pub async fn decide(&self, r: Value) -> Result<Value> {
         self.run(Operation::Decide(r)).await
     }
+
     pub async fn state_eval(&self, r: Value) -> Result<Value> {
         self.run(Operation::State(r)).await
     }
+
     pub async fn ride(&self, r: Value) -> Result<Value> {
         self.run(Operation::Ride(r)).await
     }
+
     pub async fn metadata(&self, id: &str) -> Result<Value> {
         self.run(Operation::Metadata(id)).await
     }
+
     pub async fn delete(&self, id: &str) -> Result<Value> {
         self.run(Operation::Delete(id)).await
     }
+
     pub async fn vectors(&self, id: &str, which: &str, begin: u64, end: u64) -> Result<Value> {
         self.run(Operation::Vectors(id, which, begin, end)).await
     }
+
     async fn run(&self, op: Operation<'_>) -> Result<Value> {
+        if let Operation::Create(v)
+        | Operation::Decide(v)
+        | Operation::State(v)
+        | Operation::Ride(v) = &op
+            && v.to_string().len() > self.max_request_bytes()
+        {
+            return Err(too_large());
+        }
         let mut slot = self.slot.try_lock().map_err(|_| {
             Error::new(429, "busy", "the snapshot model is serving another request")
         })?;
@@ -298,6 +366,7 @@ impl Snapshots {
         }
         result
     }
+
     async fn execute(&self, s: &mut Session, op: Operation<'_>) -> Result<Value> {
         s.store.expire(&mut s.w).await?;
         match op {
@@ -305,7 +374,7 @@ impl Snapshots {
             Operation::Delete(id) => {
                 s.store.get(id)?;
                 let freed = s.store.delete(&mut s.w, id).await?;
-                Ok(json!({"deleted":id,"freed_bytes":freed}))
+                Ok(json!({"deleted": id, "freed_bytes": freed}))
             }
             Operation::Vectors(id, k, b, e) => self.export(s, id, k, b, e).await,
             Operation::Create(r) => self.capture(s, &r).await,
@@ -314,6 +383,7 @@ impl Snapshots {
             Operation::Ride(r) => self.prompt(s, &r, true).await,
         }
     }
+
     async fn capture(&self, s: &mut Session, r: &Value) -> Result<Value> {
         fields(r, "model input checkpoints persistence ttl_seconds", "body")?;
         model(r)?;
@@ -356,7 +426,7 @@ impl Snapshots {
         let freeze = match kind {
             "context" => {
                 fields(input, "kind state", "body.input.context")?;
-                json!({"kind":"context","content_bytes":text.len()})
+                json!({"kind": "context", "content_bytes": text.len()})
             }
             "decision" => {
                 fields(input, "kind state question", "body.input.decision")?;
@@ -371,19 +441,32 @@ impl Snapshots {
                 if depths.contains(&self.depth) {
                     labels = json!(q.labels)
                 }
-                json!({"kind":"readout"})
+                json!({"kind": "readout"})
             }
             "prompt" => {
                 fields(input, "kind state prompt", "body.input.prompt")?;
                 let prompt = required(&input["prompt"], "body.input.prompt.prompt")?;
                 clean(prompt)?;
                 text.push_str(&format!("PROMPT:\n{prompt}"));
-                json!({"kind":"readout"})
+                json!({"kind": "readout"})
             }
             _ => return Err(invalid("body.input")),
         };
         let messages = json!([{"role":"user","content":text}]);
-        let result=call(&mut s.w,json!({"type":"create","messages":messages,"answer_prefix":answer,"freeze":freeze,"checkpoints":ids,"labels":labels,"top_logits":0}),"created").await?;
+        let result = call(
+            &mut s.w,
+            json!({
+                "type": "create",
+                "messages": messages,
+                "answer_prefix": answer,
+                "freeze": freeze,
+                "checkpoints": ids,
+                "labels": labels,
+                "top_logits": 0
+            }),
+            "created",
+        )
+        .await?;
         strict(
             &result,
             "type id prompt_sha256 tokens snapshots readout block_tokens timing_ms generated_tokens",
@@ -435,8 +518,9 @@ impl Snapshots {
         }
         let snapshots: Vec<_> = records.iter().map(|r| r.public(false)).collect();
         s.store.register(&mut s.w, records).await?;
-        Ok(json!({"snapshots":snapshots,"usage":{"generated_tokens":0}}))
+        Ok(json!({"snapshots": snapshots, "usage": {"generated_tokens": 0}}))
     }
+
     async fn plan(&self, s: &mut Session, r: &Value) -> Result<(Record, &'static str, f64)> {
         let reference = &r["snapshot"];
         fields(reference, "id relationship", "body.snapshot")?;
@@ -466,7 +550,7 @@ impl Snapshots {
         let id = new_id();
         let v = call(
             &mut s.w,
-            json!({"type":"promote","snapshot_id":rec.snapshot_id,"new_id":id,"steering":null}),
+            json!({"type": "promote", "snapshot_id": rec.snapshot_id, "new_id": id, "steering": null}),
             "promoted",
         )
         .await?;
@@ -494,6 +578,7 @@ impl Snapshots {
         s.store.register(&mut s.w, vec![promoted.clone()]).await?;
         Ok((promoted, "performed", number(&v["timing_ms"]["total"])?))
     }
+
     fn child(
         &self,
         parent: &Record,
@@ -518,6 +603,7 @@ impl Snapshots {
         };
         Record::from_row(&self.p, row, id, self.depth, origin)
     }
+
     async fn evaluate(&self, s: &mut Session, r: &Value) -> Result<Value> {
         fields(
             r,
@@ -528,11 +614,32 @@ impl Snapshots {
         let qs = questions(&r["questions"], alphabet(&self.p)?, 32)?;
         let (steering, save) = self.readout_options(r)?;
         let (parent, promotion, ms) = self.plan(s, r).await?;
-        let payload:Vec<Value>=qs.iter().map(|q|{
- let messages=parent.branch(&q.full_block())?;
- Ok(json!({"id":q.id,"messages":messages,"answer_prefix":ANSWER,"labels":q.labels,"prompt_version":CONTEXT,"save_as":save.then(new_id)}))
- }).collect::<Result<_>>()?;
-        let result=call(&mut s.w,json!({"type":"evaluate","snapshot_id":parent.snapshot_id,"readout_blocks":self.depth,"questions":payload,"steering":steering}),"result").await?;
+        let payload: Vec<Value> = qs
+            .iter()
+            .map(|q| {
+                let messages = parent.branch(&q.full_block())?;
+                Ok(json!({
+                    "id": q.id,
+                    "messages": messages,
+                    "answer_prefix": ANSWER,
+                    "labels": q.labels,
+                    "prompt_version": CONTEXT,
+                    "save_as": save.then(new_id)
+                }))
+            })
+            .collect::<Result<_>>()?;
+        let result = call(
+            &mut s.w,
+            json!({
+                "type": "evaluate",
+                "snapshot_id": parent.snapshot_id,
+                "readout_blocks": self.depth,
+                "questions": payload,
+                "steering": steering
+            }),
+            "result",
+        )
+        .await?;
         strict(
             &result,
             "type id model_sha256 runtime_sha256 generated_tokens callbacks_enabled execution_mode questions",
@@ -548,7 +655,13 @@ impl Snapshots {
             .filter(|a| a.len() == qs.len())
             .ok_or_else(internal)?;
         let mut answers = json!({});
-        let mut usage = json!({"requested_parent":r["snapshot"]["id"],"effective_parent":parent.snapshot_id,"promotion":promotion,"profile":self.config.profile,"reused_prefix_tokens":parent.tokens});
+        let mut usage = json!({
+            "requested_parent": r["snapshot"]["id"],
+            "effective_parent": parent.snapshot_id,
+            "promotion": promotion,
+            "profile": self.config.profile,
+            "reused_prefix_tokens": parent.tokens
+        });
         let mut children = vec![];
         let (mut lower, mut upper, mut restored, mut processed) = (0u64, 0u64, 0u64, 0u64);
         let (mut restore, mut inference) = (0., 0.);
@@ -599,14 +712,22 @@ impl Snapshots {
         }
         check(restore.is_finite() && inference.is_finite())?;
         s.store.register(&mut s.w, children).await?;
-        usage["block_tokens"] = json!({"lower":lower,"upper":upper});
-        usage["timing"] = json!({"restore_ms":restore,"promotion_ms":ms,"inference_ms":inference});
+        usage["block_tokens"] = json!({"lower": lower, "upper": upper});
+        usage["timing"] =
+            json!({"restore_ms": restore, "promotion_ms": ms, "inference_ms": inference});
         usage["restored_bytes"] = json!(restored);
-        Ok(
-            json!({"model":GEMMA,"answers":answers,"usage":{"input_tokens":processed,"output_tokens":0},"snapshot_usage":usage}),
-        )
+        Ok(json!({
+            "model": GEMMA,
+            "answers": answers,
+            "usage": {
+                "input_tokens": processed,
+                "output_tokens": 0
+            },
+            "snapshot_usage": usage
+        }))
     }
 }
+
 fn timings(v: &Value, keys: &str) -> Result<()> {
     strict(v, keys)?;
     for k in keys.split_whitespace() {
@@ -614,6 +735,7 @@ fn timings(v: &Value, keys: &str) -> Result<()> {
     }
     Ok(())
 }
+
 fn validate_branch(b: &Value, parent: &Record, save: Option<&str>) -> Result<()> {
     let suffix = count(&b["suffix_tokens"])?;
     check(

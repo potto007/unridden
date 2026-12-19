@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const FORMULA: &str = "temperature_scaled_max_probability_v1";
+
 #[derive(Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Gate {
@@ -19,6 +20,7 @@ struct Gate {
     post_probe_margin_threshold: f64,
     probe_before_escalate_on_low_margin: bool,
 }
+
 impl Default for Gate {
     fn default() -> Self {
         Self {
@@ -36,12 +38,15 @@ pub(crate) struct Calibration {
     gate: Gate,
     binding: Value,
 }
+
 fn temp(v: &Value) -> bool {
     v.as_f64().is_some_and(|x| (0.5..=5.).contains(&x))
 }
+
 fn kind(k: &str) -> bool {
     matches!(k, "choice" | "score" | "noul")
 }
+
 impl Calibration {
     pub fn load(c: &NativeConfig) -> Result<Option<Self>> {
         let Some(path) = &c.calibration_table else {
@@ -70,9 +75,21 @@ impl Calibration {
         }
         let mut table = read(path)?;
         strict(&table,"status model_sha256 runtime_sha256 prompt_version min_bucket_samples default_temperature buckets type_fallbacks warnings").map_err(|_|bad())?;
-        for (key,value) in json!({"status":"fitted_requires_held_out_validation","default_temperature":1.0,"min_bucket_samples":10,"buckets":{},"type_fallbacks":{},"warnings":[]}).as_object().unwrap(){
- if table.get(key).is_none(){table[key]=value.clone()}
- }
+        let defaults = json!({
+            "status": "fitted_requires_held_out_validation",
+            "default_temperature": 1.0,
+            "min_bucket_samples": 10,
+            "buckets": {
+            },
+            "type_fallbacks": {
+            },
+            "warnings": []
+        });
+        for (key, value) in defaults.as_object().unwrap() {
+            if table.get(key).is_none() {
+                table[key] = value.clone();
+            }
+        }
         let buckets = table["buckets"].as_object().ok_or_else(bad)?;
         let warnings = table["warnings"].as_array().ok_or_else(bad)?;
         if !matches!(
@@ -107,13 +124,23 @@ impl Calibration {
                 return Err(bad());
             }
         }
-        let binding = json!({"status":table["status"],"path":path,"buckets":buckets.len(),"model_sha256":table["model_sha256"],"runtime_sha256":table["runtime_sha256"],"prompt_version":table["prompt_version"],"gate":gate,"warnings":warnings.len()});
+        let binding = json!({
+            "status": table["status"],
+            "path": path,
+            "buckets": buckets.len(),
+            "model_sha256": table["model_sha256"],
+            "runtime_sha256": table["runtime_sha256"],
+            "prompt_version": table["prompt_version"],
+            "gate": gate,
+            "warnings": warnings.len()
+        });
         Ok(Some(Self {
             table,
             gate,
             binding,
         }))
     }
+
     pub fn bind(&self, p: &Value) -> Result<()> {
         if self.table["model_sha256"] != p["model_sha256"]
             || self.table["runtime_sha256"] != p["runtime_sha256"]
@@ -123,9 +150,11 @@ impl Calibration {
         }
         Ok(())
     }
+
     pub fn binding(&self) -> &Value {
         &self.binding
     }
+
     pub fn annotate(&self, q: &Question, row: &Raw, d: &mut Value) -> Result<bool> {
         let key = format!("{}:{}", q.kind, q.keys.len());
         let (t, source) = if let Some(b) = self.table["buckets"].get(&key) {
@@ -140,7 +169,18 @@ impl Calibration {
         let m = margin(&p);
         let scaled = margin(&row.label_logits) / t;
         check(scaled.is_finite() && p.iter().all(|x| x.is_finite()))?;
-        d["calibration"] = json!({"confidence_formula":FORMULA,"table_status":self.table["status"],"bucket":key,"temperature":t,"temperature_source":source,"calibrated_probabilities":keyed(&q.keys,&p),"calibrated_confidence":p[best(&p)],"calibrated_probability_margin":m,"scaled_logit_margin":scaled,"calibrated_normalized_entropy":entropy(&p)});
+        d["calibration"] = json!({
+            "confidence_formula": FORMULA,
+            "table_status": self.table["status"],
+            "bucket": key,
+            "temperature": t,
+            "temperature_source": source,
+            "calibrated_probabilities": keyed(&q.keys, &p),
+            "calibrated_confidence": p[best(&p)],
+            "calibrated_probability_margin": m,
+            "scaled_logit_margin": scaled,
+            "calibrated_normalized_entropy": entropy(&p)
+        });
         let gate = &self.gate;
         let (action, reason) = if row.allowed_label_mass < gate.min_coverage {
             ("escalate", "low_coverage")
@@ -153,9 +193,10 @@ impl Calibration {
         } else {
             ("run_permutation_probe", "borderline_margin")
         };
-        d["gate"] = json!({"action":action,"reason":reason});
+        d["gate"] = json!({"action": action, "reason": reason});
         Ok(action == "run_permutation_probe")
     }
+
     pub fn probe(
         &self,
         q: &Question,
@@ -193,7 +234,22 @@ impl Calibration {
         } else {
             ("accept_primary", "permutation_stable")
         };
-        d["gate"] = json!({"action":action,"reason":reason,"probe":{"flipped":flipped,"permuted_top1":perm,"max_probability_delta":delta[best(&delta)],"total_variation_distance":tvd,"post_probe_margin":m,"post_probe_entropy":entropy(&mean),"realigned_probabilities":keyed(&q.keys,&r),"prompt_sha256":row.prompt_sha256,"processed_tokens":row.processed_tokens,"generated_tokens":0}});
+        d["gate"] = json!({
+            "action": action,
+            "reason": reason,
+            "probe": {
+                "flipped": flipped,
+                "permuted_top1": perm,
+                "max_probability_delta": delta[best(&delta)],
+                "total_variation_distance": tvd,
+                "post_probe_margin": m,
+                "post_probe_entropy": entropy(&mean),
+                "realigned_probabilities": keyed(&q.keys, &r),
+                "prompt_sha256": row.prompt_sha256,
+                "processed_tokens": row.processed_tokens,
+                "generated_tokens": 0
+            }
+        });
         Ok(())
     }
 }

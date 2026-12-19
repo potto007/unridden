@@ -39,6 +39,7 @@ fn tensor(v: &Value, tag: Option<&str>) -> Result<u64> {
     check(tag.is_some() || nonzero)?;
     Ok(rows)
 }
+
 fn top(v: &Value, max: u64) -> Result<()> {
     for x in v
         .as_array()
@@ -50,6 +51,7 @@ fn top(v: &Value, max: u64) -> Result<()> {
     }
     Ok(())
 }
+
 pub(super) fn readout(v: &Value, labels: &Value, p: &Value) -> Result<()> {
     strict(
         v,
@@ -69,6 +71,7 @@ pub(super) fn readout(v: &Value, labels: &Value, p: &Value) -> Result<()> {
     }
     Ok(())
 }
+
 impl Snapshots {
     fn representation(&self, kind: &str) -> &str {
         match kind {
@@ -78,6 +81,7 @@ impl Snapshots {
             _ => "raw_residual_after_final_block",
         }
     }
+
     pub(super) fn readout_options(&self, r: &Value) -> Result<(Value, bool)> {
         model(r)?;
         let depth = range(
@@ -126,6 +130,7 @@ impl Snapshots {
         }
         Ok((steering, save))
     }
+
     pub(super) async fn export(
         &self,
         s: &mut Session,
@@ -146,7 +151,13 @@ impl Snapshots {
         s.store.restore(&mut s.w, id).await?;
         let r = call(
             &mut s.w,
-            json!({"type":"vectors","snapshot_id":id,"which":slot,"row_begin":begin,"row_end":end}),
+            json!({
+                "type": "vectors",
+                "snapshot_id": id,
+                "which": slot,
+                "row_begin": begin,
+                "row_end": end
+            }),
             "vectors",
         )
         .await?;
@@ -164,6 +175,7 @@ impl Snapshots {
         )?;
         Ok(r["tensor"].clone())
     }
+
     pub(super) async fn prompt(&self, s: &mut Session, r: &Value, ride: bool) -> Result<Value> {
         let prompt = required(&r["prompt"], "body.prompt")?;
         clean(prompt)?;
@@ -203,7 +215,21 @@ impl Snapshots {
         let (parent, _, ms) = self.plan(s, r).await?;
         let messages = parent.branch(&format!("PROMPT:\n{prompt}"))?;
         let save = save.then(new_id);
-        let v=call(&mut s.w,json!({"type":"state_eval","snapshot_id":parent.snapshot_id,"messages":messages,"answer_prefix":"","export":exports,"top_logits":n,"save_as":save,"steering":steering}),"state").await?;
+        let v = call(
+            &mut s.w,
+            json!({
+                "type": "state_eval",
+                "snapshot_id": parent.snapshot_id,
+                "messages": messages,
+                "answer_prefix": "",
+                "export": exports,
+                "top_logits": n,
+                "save_as": save,
+                "steering": steering
+            }),
+            "state",
+        )
+        .await?;
         strict(
             &v,
             "type id parent suffix_tokens prompt_sha256 prompt_tokens block_tokens restore restored_bytes restore_ms inference_ms timing_ms vectors top_logits child generated_tokens",
@@ -224,7 +250,24 @@ impl Snapshots {
             check(key != "top_logits" && exports.contains(&json!(key)))?;
             tensor(t, Some(self.representation(key)))?;
         }
-        let mut out = json!({"model":GEMMA,"suffix_tokens":v["suffix_tokens"],"block_tokens":v["block_tokens"],"reused_prefix_tokens":parent.tokens,"restored_bytes":v["restored_bytes"],"timing":{"restore_ms":v["restore_ms"],"promotion_ms":ms,"inference_ms":v["inference_ms"]},"vectors":v["vectors"],"top_logits":v["top_logits"],"usage":{"input_tokens":v["suffix_tokens"],"output_tokens":0}});
+        let mut out = json!({
+            "model": GEMMA,
+            "suffix_tokens": v["suffix_tokens"],
+            "block_tokens": v["block_tokens"],
+            "reused_prefix_tokens": parent.tokens,
+            "restored_bytes": v["restored_bytes"],
+            "timing": {
+                "restore_ms": v["restore_ms"],
+                "promotion_ms": ms,
+                "inference_ms": v["inference_ms"]
+            },
+            "vectors": v["vectors"],
+            "top_logits": v["top_logits"],
+            "usage": {
+                "input_tokens": v["suffix_tokens"],
+                "output_tokens": 0
+            }
+        });
         if let Some(id) = save {
             let child = self.child(&parent, &v["child"], &id, messages, "")?;
             s.store.register(&mut s.w, vec![child]).await?;
@@ -232,6 +275,7 @@ impl Snapshots {
         }
         Ok(out)
     }
+
     async fn generate(&self, s: &mut Session, r: &Value, prompt: &str) -> Result<Value> {
         fields(r, "model snapshot prompt max_tokens top_logits", "body")?;
         model(r)?;
@@ -244,7 +288,20 @@ impl Snapshots {
         }
         let (parent, _, ms) = self.plan(s, r).await?;
         let messages = parent.branch(&format!("PROMPT:\n{prompt}"))?;
-        let v=call(&mut s.w,json!({"type":"ride","mode":"snapshot","snapshot_id":parent.snapshot_id,"messages":messages,"answer_prefix":"","max_tokens":max,"top_logits":n}),"ride_result").await?;
+        let v = call(
+            &mut s.w,
+            json!({
+                "type": "ride",
+                "mode": "snapshot",
+                "snapshot_id": parent.snapshot_id,
+                "messages": messages,
+                "answer_prefix": "",
+                "max_tokens": max,
+                "top_logits": n
+            }),
+            "ride_result",
+        )
+        .await?;
         strict(
             &v,
             "type id mode execution_mode text token_ids stop_reason prompt_sha256 prompt_tokens reused_tokens prefilled_tokens generated_tokens block_tokens restore restored_bytes timing_ms decode_tokens_per_second steps",
@@ -278,8 +335,27 @@ impl Snapshots {
         }
         let t = &v["timing_ms"];
         timings(t, "restore time_to_first_token decode total")?;
-        Ok(
-            json!({"model":GEMMA,"text":v["text"],"token_ids":ids,"stop_reason":v["stop_reason"],"suffix_tokens":suffix,"block_tokens":v["block_tokens"],"reused_prefix_tokens":parent.tokens,"restored_bytes":v["restored_bytes"],"timing":{"restore_ms":t["restore"],"promotion_ms":ms,"time_to_first_token_ms":t["time_to_first_token"],"decode_ms":t["decode"]},"decode_tokens_per_second":v["decode_tokens_per_second"],"steps":steps,"usage":{"input_tokens":suffix,"output_tokens":ids.len()}}),
-        )
+        Ok(json!({
+            "model": GEMMA,
+            "text": v["text"],
+            "token_ids": ids,
+            "stop_reason": v["stop_reason"],
+            "suffix_tokens": suffix,
+            "block_tokens": v["block_tokens"],
+            "reused_prefix_tokens": parent.tokens,
+            "restored_bytes": v["restored_bytes"],
+            "timing": {
+                "restore_ms": t["restore"],
+                "promotion_ms": ms,
+                "time_to_first_token_ms": t["time_to_first_token"],
+                "decode_ms": t["decode"]
+            },
+            "decode_tokens_per_second": v["decode_tokens_per_second"],
+            "steps": steps,
+            "usage": {
+                "input_tokens": suffix,
+                "output_tokens": ids.len()
+            }
+        }))
     }
 }

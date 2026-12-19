@@ -20,11 +20,13 @@ pub(crate) fn alphabet(p: &Value) -> Result<&[Value]> {
     )?;
     Ok(labels)
 }
+
 pub(crate) fn margin(p: &[f64]) -> f64 {
     let mut sorted = p.to_vec();
     sorted.sort_by(|a, b| b.total_cmp(a));
     sorted[0] - sorted[1]
 }
+
 pub(crate) fn entropy(p: &[f64]) -> f64 {
     (-p.iter()
         .filter(|x| **x > 0.)
@@ -33,9 +35,11 @@ pub(crate) fn entropy(p: &[f64]) -> f64 {
         / (p.len() as f64).ln())
     .clamp(0., 1.)
 }
+
 pub(crate) fn best(p: &[f64]) -> usize {
     (1..p.len()).fold(0, |i, j| if p[j] > p[i] { j } else { i })
 }
+
 pub(crate) fn softmax(logits: &[f64], temp: f64) -> Vec<f64> {
     let max = logits[best(logits)] / temp;
     let mut probs: Vec<_> = logits.iter().map(|x| (x / temp - max).exp()).collect();
@@ -45,6 +49,7 @@ pub(crate) fn softmax(logits: &[f64], temp: f64) -> Vec<f64> {
     }
     probs
 }
+
 pub(crate) fn keyed(keys: &[String], p: &[f64]) -> Value {
     Value::Object(
         keys.iter()
@@ -71,6 +76,7 @@ pub(crate) struct Raw {
     pub batch_sequences: usize,
     pub timing_ms: f64,
 }
+
 impl Raw {
     pub fn answer(&self, q: &Question, profile: &Value) -> Result<Value> {
         let n = q.keys.len();
@@ -100,16 +106,28 @@ impl Raw {
         let i = best(&p);
         Ok(match q.kind {
             "choice" => {
-                json!({"type":"choice","choice":q.keys[i],"probabilities":keyed(&q.keys,&p),"confidence":p[i]})
+                json!({
+                    "type": "choice",
+                    "choice": q.keys[i],
+                    "probabilities": keyed(&q.keys, &p),
+                    "confidence": p[i]
+                })
             }
             "score" => {
                 let legend = Value::Object(q.keys.iter().cloned().zip(q.entries.clone()).collect());
                 let score: f64 = p.iter().enumerate().map(|(i, x)| i as f64 * x).sum();
-                json!({"type":"score","score":score,"legend":legend,"probabilities":keyed(&q.keys,&p),"confidence":p[i]})
+                json!({
+                    "type": "score",
+                    "score": score,
+                    "legend": legend,
+                    "probabilities": keyed(&q.keys, &p),
+                    "confidence": p[i]
+                })
             }
-            _ => json!({"type":"noul","noul":p[0]}),
+            _ => json!({"type": "noul", "noul": p[0]}),
         })
     }
+
     pub fn diagnostics(&self, q: &Question, profile: &Value, version: &str) -> Value {
         let p = softmax(&self.label_logits, 1.);
         let tokens = Value::Object(
@@ -119,8 +137,30 @@ impl Raw {
                 .map(|(l, t)| (l.as_str().unwrap().to_owned(), json!(t)))
                 .collect(),
         );
-        json!({"raw_label_logits":self.label_logits,"logit_margin":margin(&self.label_logits),"probability_margin":margin(&p),"normalized_entropy":entropy(&p),"token_mapping":tokens,"coverage":self.allowed_label_mass,"full_vocabulary_argmax":self.full_vocabulary_argmax,"conditional_score_semantics":"softmax_over_allowed_single_token_labels_v1","confidence_formula":"max_probability_v1",
- "prompt_sha256":self.prompt_sha256,"prompt_version":version,"cache_cleared":self.cache_cleared,"prompt_tokens":self.prompt_tokens,"processed_tokens":self.processed_tokens,"reused_tokens":self.reused_tokens,"evaluation_mode":self.evaluation_mode,"batch_sequences":self.batch_sequences,"timing_ms":self.timing_ms,
- "model_sha256":profile["model_sha256"],"runtime_sha256":profile["runtime_sha256"],"execution_mode":"full","generated_tokens":0,"callbacks_enabled":false})
+        json!({
+            "raw_label_logits": self.label_logits,
+            "logit_margin": margin(&self.label_logits),
+            "probability_margin": margin(&p),
+            "normalized_entropy": entropy(&p),
+            "token_mapping": tokens,
+            "coverage": self.allowed_label_mass,
+            "full_vocabulary_argmax": self.full_vocabulary_argmax,
+            "conditional_score_semantics": "softmax_over_allowed_single_token_labels_v1",
+            "confidence_formula": "max_probability_v1",
+            "prompt_sha256": self.prompt_sha256,
+            "prompt_version": version,
+            "cache_cleared": self.cache_cleared,
+            "prompt_tokens": self.prompt_tokens,
+            "processed_tokens": self.processed_tokens,
+            "reused_tokens": self.reused_tokens,
+            "evaluation_mode": self.evaluation_mode,
+            "batch_sequences": self.batch_sequences,
+            "timing_ms": self.timing_ms,
+            "model_sha256": profile["model_sha256"],
+            "runtime_sha256": profile["runtime_sha256"],
+            "execution_mode": "full",
+            "generated_tokens": 0,
+            "callbacks_enabled": false
+        })
     }
 }

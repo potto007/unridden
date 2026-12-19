@@ -64,6 +64,7 @@ struct Args {
     #[arg(long)]
     gate_config: Option<PathBuf>,
 }
+
 async fn shutdown() {
     #[cfg(unix)]
     if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())

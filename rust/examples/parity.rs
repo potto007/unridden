@@ -53,6 +53,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     engine.invalidate(&h).await?;
     engine.close().await;
-    println!("{}", json!({"ordinary":ordinary,"cold":cold,"warm":warm}));
+    println!(
+        "{}",
+        json!({"ordinary": ordinary, "cold": cold, "warm": warm})
+    );
     Ok(())
 }

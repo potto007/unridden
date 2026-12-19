@@ -42,6 +42,7 @@ pub struct NativeConfig {
     pub gate_config: Option<PathBuf>,
     pub log: PathBuf,
 }
+
 impl Default for NativeConfig {
     fn default() -> Self {
         Self {
@@ -73,6 +74,7 @@ impl Default for NativeConfig {
 pub(crate) fn hash(data: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(data))
 }
+
 pub(crate) fn digest(path: &Path) -> Result<String> {
     let mut digest = Sha256::new();
     io::copy(
@@ -83,16 +85,19 @@ pub(crate) fn digest(path: &Path) -> Result<String> {
     .map_err(|_| config("cannot hash file"))?;
     Ok(format!("{:x}", digest.finalize()))
 }
+
 pub(crate) fn read(path: &Path) -> Result<Value> {
     serde_json::from_reader(
         File::open(path).map_err(|e| config(format!("cannot open {}: {e}", path.display())))?,
     )
     .map_err(|_| config("invalid JSON file"))
 }
+
 fn absolute(path: &Path) -> Result<PathBuf> {
     path.canonicalize()
         .map_err(|_| config(format!("cannot resolve {}", path.display())))
 }
+
 pub(crate) fn is_hash(v: &Value) -> bool {
     v.as_str().is_some_and(|s| {
         s.len() == 64
@@ -100,12 +105,14 @@ pub(crate) fn is_hash(v: &Value) -> bool {
                 .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
     })
 }
+
 pub(crate) fn strict(v: &Value, keys: &str) -> Result<()> {
     check(v.as_object().is_some_and(|m| {
         m.keys()
             .all(|k| keys.split_ascii_whitespace().any(|key| key == k))
     }))
 }
+
 struct Install {
     worker: PathBuf,
     runtime: PathBuf,
@@ -115,6 +122,7 @@ struct Install {
     prepared: bool,
     worker_hash: String,
 }
+
 fn verify(c: &NativeConfig, snapshot: Option<&str>) -> Result<Install> {
     if [
         c.context_size,
@@ -251,6 +259,7 @@ pub(crate) struct Worker {
     pub revision: String,
     pub tested: bool,
 }
+
 impl Worker {
     pub async fn start(
         c: &NativeConfig,
@@ -358,9 +367,11 @@ impl Worker {
         }
         Ok((w, hello))
     }
+
     pub fn alive(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
     }
+
     async fn line(&mut self) -> Result<Value> {
         let mut buf = Vec::new();
         (&mut self.output)
@@ -371,6 +382,7 @@ impl Worker {
         check(buf.len() <= self.limit && buf.last() == Some(&b'\n'))?;
         serde_json::from_slice(&buf).map_err(|_| internal())
     }
+
     pub async fn call(&mut self, mut request: Value) -> Result<Value> {
         let id = Uuid::new_v4().simple().to_string();
         request["id"] = json!(id);
@@ -401,6 +413,7 @@ impl Worker {
         }
         Ok(reply)
     }
+
     pub async fn stop(mut self) {
         let _ = self.child.kill().await;
     }

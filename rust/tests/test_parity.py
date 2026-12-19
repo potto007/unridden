@@ -541,3 +541,65 @@ async def test_transport(tmp_path: Path) -> None:
             ]
             assert [r.status_code for r in replies] == [status, status]
             equal(*[r.json() for r in replies])
+
+
+async def test_uncertain_parent_and_recovery(tmp_path: Path) -> None:
+    async with pair(tmp_path, profile="full-v1") as clients:
+        for client in clients:
+            made = await client.post(
+                "/v2/snapshots",
+                json={
+                    "input": {"kind": "context", "state": "immutable"},
+                    "checkpoints": [42],
+                    "ttl_seconds": 600,
+                    "persistence": "disk",
+                },
+            )
+            sid = made.json()["snapshots"][0]["id"]
+            req = {
+                "snapshot": {"id": sid, "relationship": "followup"},
+                "readout": {"completed_blocks": 42},
+                "questions": {"topic": CHOICE},
+            }
+            initial = await client.post("/v2/decisions", json=req)
+            bad = await client.post(
+                "/v2/decisions", json=req | {"questions": {"wrong-parent": CHOICE}}
+            )
+            assert bad.status_code == 500
+            assert bad.json()["error"]["code"] == "internal_error"
+            recovered = await client.post("/v2/decisions", json=req)
+            assert initial.status_code == recovered.status_code == 200
+            assert initial.json()["answers"] == recovered.json()["answers"]
+
+
+async def test_shared_store_migration(tmp_path: Path) -> None:
+    async with pair(tmp_path, profile="full-v1") as clients:
+        ids = []
+        for client in clients:
+            made = await client.post(
+                "/v2/snapshots",
+                json={
+                    "input": {"kind": "context", "state": "immutable"},
+                    "checkpoints": [42],
+                    "ttl_seconds": 600,
+                    "persistence": "disk",
+                },
+            )
+            ids.append(made.json()["snapshots"][0]["id"])
+    (tmp_path / "python-store").rename(tmp_path / "other")
+    (tmp_path / "rust-store").rename(tmp_path / "python-store")
+    (tmp_path / "other").rename(tmp_path / "rust-store")
+    async with pair(tmp_path, profile="full-v1") as clients:
+        answers = []
+        for sid, c in zip(reversed(ids), clients, strict=True):
+            got = await c.post(
+                "/v2/decisions",
+                json={
+                    "snapshot": {"id": sid, "relationship": "followup"},
+                    "questions": {"q": CHOICE},
+                    "readout": {"completed_blocks": 42},
+                },
+            )
+            assert got.status_code == 200, got.text
+            answers.append(got.json()["answers"])
+        equal(*answers)

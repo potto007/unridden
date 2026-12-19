@@ -1,14 +1,16 @@
-use crate::{Engine, Options, error::*};
+use crate::{Engine, Options, error::*, snapshots::Snapshots};
 use axum::{
     Json, Router,
     body::to_bytes,
-    extract::{RawQuery, Request, State},
+    extract::{Path, Query, Request, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::Arc;
+
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         (
@@ -18,6 +20,7 @@ impl IntoResponse for Error {
             .into_response()
     }
 }
+
 pub(crate) async fn body(req: Request, limit: usize) -> Result<Value> {
     let headers = req.headers();
     if !headers
@@ -51,25 +54,21 @@ pub(crate) async fn body(req: Request, limit: usize) -> Result<Value> {
     serde_json::from_slice(&bytes)
         .map_err(|_| Error::new(400, "malformed_json", "request body is not valid JSON"))
 }
-fn flag(query: &Option<String>, key: &str) -> Result<bool> {
-    let value = query
-        .as_deref()
-        .unwrap_or("")
-        .split('&')
-        .rev()
-        .filter_map(|s| s.split_once('='))
-        .find(|(k, _)| *k == key)
-        .map(|(_, v)| v)
-        .unwrap_or("false");
+
+fn flag(query: &HashMap<String, String>, key: &str) -> Result<bool> {
+    let Some(value) = query.get(key) else {
+        return Ok(false);
+    };
     match value.to_ascii_lowercase().as_str() {
         "true" | "1" | "on" | "y" | "yes" | "t" => Ok(true),
         "false" | "0" | "off" | "n" | "no" | "f" => Ok(false),
         _ => Err(invalid(format!("query.{key}"))),
     }
 }
+
 async fn decide(
     State(e): State<Arc<Engine>>,
-    RawQuery(q): RawQuery,
+    Query(q): Query<HashMap<String, String>>,
     req: Request,
 ) -> Result<Json<Value>> {
     let r = body(req, e.config.max_request_bytes).await?;
@@ -83,12 +82,16 @@ async fn decide(
     .await
     .map(Json)
 }
+
 pub fn router(engine: Arc<Engine>) -> Router {
+    v1_routes(engine.clone()).route(
+        "/health",
+        get(move || async move { engine.health().map(Json) }),
+    )
+}
+
+fn v1_routes<S: Clone + Send + Sync + 'static>(engine: Arc<Engine>) -> Router<S> {
     Router::new()
-        .route(
-            "/health",
-            get(|State(e): State<Arc<Engine>>| async move { e.health().map(Json) }),
-        )
         .route(
             "/v1/models",
             get(|State(e): State<Arc<Engine>>| async move { Json(e.models()) }),
@@ -97,11 +100,6 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/v1/systemone", post(decide))
         .with_state(engine)
 }
-
-use crate::snapshots::Snapshots;
-use axum::extract::{Path, Query};
-use serde_json::json;
-use std::collections::HashMap;
 
 pub fn snapshot_router(v1: Option<Arc<Engine>>, snap: Arc<Snapshots>) -> Router {
     let primary = v1.clone();
@@ -114,18 +112,11 @@ pub fn snapshot_router(v1: Option<Arc<Engine>>, snap: Arc<Snapshots>) -> Router 
             .map(Json)
     });
     let app = if let Some(engine) = v1 {
-        Router::new()
-            .route(
-                "/v1/models",
-                get(|State(e): State<Arc<Engine>>| async move { Json(e.models()) }),
-            )
-            .route("/v1/decisions", post(decide))
-            .route("/v1/systemone", post(decide))
-            .with_state(engine)
+        v1_routes(engine)
     } else {
         let disabled = post(|| async { unavailable() });
         Router::new()
-            .route("/v1/models", get(|| async { Json(json!({"models":[]})) }))
+            .route("/v1/models", get(|| async { Json(json!({"models": []})) }))
             .route("/v1/decisions", disabled.clone())
             .route("/v1/systemone", disabled)
     };
@@ -182,6 +173,7 @@ pub fn snapshot_router(v1: Option<Arc<Engine>>, snap: Arc<Snapshots>) -> Router 
         .route("/v2/snapshots/{id}/vectors", get(vectors))
         .with_state(snap)
 }
+
 async fn vectors(
     State(s): State<Arc<Snapshots>>,
     Path(id): Path<String>,

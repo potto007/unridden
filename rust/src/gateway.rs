@@ -31,6 +31,7 @@ const MAX_WAITING: usize = 16;
 const QUEUE: Duration = Duration::from_secs(5);
 const DEADLINE: Duration = Duration::from_secs(180);
 const TTL: u64 = 600;
+
 struct Entry {
     info: Value,
     snapshot: String,
@@ -39,22 +40,27 @@ struct Entry {
     automatic: bool,
     retired: bool,
 }
+
 #[derive(Default)]
 struct Registry {
     entries: HashMap<String, Entry>,
 }
+
 struct Gateway {
     engine: Arc<Snapshots>,
     registry: Mutex<Registry>,
     capacity: Semaphore,
 }
 type Shared = Arc<Gateway>;
+
 fn bad() -> Error {
     Error::new(422, "invalid_request", "request schema is invalid")
 }
+
 fn unknown_context() -> Error {
     Error::new(404, "context_not_found", "context is unknown")
 }
+
 fn handle(id: &str) -> Result<&str> {
     if id.len() == 52
         && id.starts_with("ctx_")
@@ -67,6 +73,7 @@ fn handle(id: &str) -> Result<&str> {
         Err(bad())
     }
 }
+
 fn upstream(e: Error) -> Error {
     match e.status {
         408 => Error::new(504, "backend_timeout", "backend request timed out"),
@@ -94,9 +101,11 @@ fn upstream(e: Error) -> Error {
         _ => Error::new(502, "backend_error", "backend request failed"),
     }
 }
+
 fn ms(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.
 }
+
 fn context(r: &Value) -> Result<Value> {
     render(&r["state"], "state", false).map_err(|e| {
         if e.code == "unsupported_content" {
@@ -111,14 +120,16 @@ fn context(r: &Value) -> Result<Value> {
     if r["instructions"].as_str().is_none_or(str::is_empty) {
         return Err(bad());
     }
-    Ok(json!({"invariant_instructions":r["instructions"],"state":r["state"]}))
+    Ok(json!({"invariant_instructions": r["instructions"], "state": r["state"]}))
 }
+
 struct Capture {
     state: Value,
     fingerprint: String,
     automatic: bool,
     ttl: u64,
 }
+
 impl Capture {
     fn new(engine: &Snapshots, r: &Value, automatic: bool) -> Result<Self> {
         let state = context(r)?;
@@ -132,7 +143,16 @@ impl Capture {
             })?
         };
         let p = engine.profile();
-        let identity = json!({"version":"explicit-context-v1","state":state,"backend":"embedded","backend_uds":null,"model":GEMMA,"profile":p["profile"],"prompt_version":p["context_prompt_version"],"checkpoint":p["n_layer"]});
+        let identity = json!({
+            "version": "explicit-context-v1",
+            "state": state,
+            "backend": "embedded",
+            "backend_uds": null,
+            "model": GEMMA,
+            "profile": p["profile"],
+            "prompt_version": p["context_prompt_version"],
+            "checkpoint": p["n_layer"]
+        });
         let fingerprint = hash(render(&identity, "state", false).map_err(upstream)?);
         Ok(Self {
             state,
@@ -147,6 +167,7 @@ enum RequestKind {
     Delete(String),
     Ask(Value, Option<String>),
 }
+
 impl Registry {
     fn get(&self, id: &str) -> Result<&Entry> {
         let entry = self.entries.get(handle(id)?).ok_or_else(unknown_context)?;
@@ -159,6 +180,7 @@ impl Registry {
         }
         Ok(entry)
     }
+
     async fn retire(&mut self, engine: &Snapshots, id: &str) -> Result<()> {
         let entry = self.entries.get_mut(id).ok_or_else(unknown_context)?;
         entry.retired = true;
@@ -170,6 +192,7 @@ impl Registry {
         self.entries.remove(id);
         Ok(())
     }
+
     async fn sweep(&mut self, engine: &Snapshots) {
         let expired: Vec<_> = self
             .entries
@@ -183,6 +206,7 @@ impl Registry {
             }
         }
     }
+
     async fn capture(&mut self, engine: &Snapshots, c: &Capture) -> Result<String> {
         self.sweep(engine).await;
         if c.automatic
@@ -210,13 +234,33 @@ impl Registry {
             .unwrap_or_default()
             .as_secs_f64()
             + c.ttl as f64;
-        let snapshot=engine.create(json!({"input":{"kind":"context","state":c.state},"checkpoints":[p["n_layer"]],"ttl_seconds":c.ttl})).await.map_err(upstream)?;
+        let snapshot = engine
+            .create(json!({
+                "input": {
+                    "kind": "context",
+                    "state": c.state
+                },
+                "checkpoints": [p["n_layer"]],
+                "ttl_seconds": c.ttl
+            }))
+            .await
+            .map_err(upstream)?;
         let key = format!(
             "ctx_{}{:.16}",
             Uuid::new_v4().simple(),
             Uuid::new_v4().simple().to_string()
         );
-        let info = json!({"context_id":key,"input_sha256":c.fingerprint,"model":GEMMA,"profile":p["profile"],"prompt_version":p["context_prompt_version"],"completed_blocks":p["n_layer"],"expires_at":expires,"capture_ms":ms(started),"successful_decisions":0});
+        let info = json!({
+            "context_id": key,
+            "input_sha256": c.fingerprint,
+            "model": GEMMA,
+            "profile": p["profile"],
+            "prompt_version": p["context_prompt_version"],
+            "completed_blocks": p["n_layer"],
+            "expires_at": expires,
+            "capture_ms": ms(started),
+            "successful_decisions": 0
+        });
         let snapshot = snapshot["snapshots"][0]["id"]
             .as_str()
             .ok_or_else(internal)?
@@ -235,11 +279,21 @@ impl Registry {
         self.get(&key)?;
         Ok(key)
     }
+
     async fn ask(&mut self, engine: &Snapshots, id: &str, batches: &[Value]) -> Result<Value> {
         let sid = self.get(id)?.snapshot.clone();
         let mut result = Value::Null;
         for (i, qs) in batches.iter().enumerate() {
-            let input = json!({"snapshot":{"id":sid,"relationship":"followup"},"questions":qs,"readout":{"completed_blocks":engine.profile()["n_layer"]}});
+            let input = json!({
+                "snapshot": {
+                    "id": sid,
+                    "relationship": "followup"
+                },
+                "questions": qs,
+                "readout": {
+                    "completed_blocks": engine.profile()["n_layer"]
+                }
+            });
             let response = match engine.decide(input).await {
                 Ok(v) => v,
                 Err(e) if e.code == "snapshot_not_found" => {
@@ -273,10 +327,18 @@ impl Registry {
         let n = entry.info["successful_decisions"].as_u64().unwrap() + 1;
         entry.info["successful_decisions"] = json!(n);
         let capture = entry.info["capture_ms"].as_f64().unwrap();
-        result["context_usage"] = json!({"successful_decisions":n,"capture_ms":capture,"amortized_capture_ms":capture/n as f64,"capture_ms_this_request":0.0,"mode":"immutable_context","context_id":id});
-        result["execution"] = json!({"decision_batches":batches.len(),"busy_retries":0});
+        result["context_usage"] = json!({
+            "successful_decisions": n,
+            "capture_ms": capture,
+            "amortized_capture_ms": capture/n as f64,
+            "capture_ms_this_request": 0.0,
+            "mode": "immutable_context",
+            "context_id": id
+        });
+        result["execution"] = json!({"decision_batches": batches.len(), "busy_retries": 0});
         Ok(result)
     }
+
     async fn decide(
         &mut self,
         engine: &Snapshots,
@@ -394,6 +456,7 @@ impl Registry {
         ))
     }
 }
+
 fn merge(a: &mut Value, b: Value) -> Result<()> {
     for path in [
         "/answers",
@@ -440,6 +503,7 @@ fn merge(a: &mut Value, b: Value) -> Result<()> {
     }
     Ok(())
 }
+
 impl Gateway {
     async fn run(&self, kind: RequestKind) -> Result<Response> {
         let start = Instant::now();
@@ -465,7 +529,7 @@ impl Gateway {
                 }
                 RequestKind::Delete(id) => {
                     registry.retire(&self.engine, handle(&id)?).await?;
-                    Ok((StatusCode::OK, json!({"deleted":id}), None))
+                    Ok((StatusCode::OK, json!({"deleted": id}), None))
                 }
                 RequestKind::Ask(r, cookie) => {
                     let (v, c) = registry.decide(&self.engine, r, cookie).await?;
@@ -483,7 +547,13 @@ impl Gateway {
         })??;
         if value.get("deleted").is_none() {
             let elapsed = ms(start);
-            value["timing"] = json!({"orchestration_ms":elapsed,"backend_http_ms":0.0,"queue_ms":queue,"backoff_ms":0.0,"local_ms":(elapsed-queue).max(0.)});
+            value["timing"] = json!({
+                "orchestration_ms": elapsed,
+                "backend_http_ms": 0.0,
+                "queue_ms": queue,
+                "backoff_ms": 0.0,
+                "local_ms": (elapsed-queue).max(0.)
+            });
         }
         let mut response = (status, Json(value)).into_response();
         if let Some(c) = cookie {
@@ -494,6 +564,7 @@ impl Gateway {
         }
         Ok(response)
     }
+
     fn models(&self) -> Value {
         let mut model = self.engine.models()["models"][0].clone();
         model["limits"]
@@ -504,9 +575,32 @@ impl Gateway {
             .as_object_mut()
             .unwrap()
             .retain(|k, _| matches!(k.as_str(), "operations" | "readout_blocks" | "generation"));
-        json!({"models":[model],"harness":{"version":"decision-gateway-v1","concurrency":1,"max_waiting":MAX_WAITING,"request_timeout_seconds":DEADLINE.as_secs(),"queue_timeout_seconds":QUEUE.as_secs(),"backend_busy_timeout_seconds":5.0,"max_questions":64,"backend_questions_per_batch":32,"max_contexts":MAX_CONTEXTS,"max_request_bytes":self.engine.max_request_bytes(),"max_ttl_seconds":86400,"persistent_handles":false,"automatic_recapture":true,"explicit_context_recapture":false,"snapshot_policy":"auto","automatic_sessions":"cookie_scoped_latest_context","automatic_ttl_seconds":TTL,"automatic_lost_snapshot_recaptures":1}})
+        json!({
+            "models": [model],
+            "harness": {
+                "version": "decision-gateway-v1",
+                "concurrency": 1,
+                "max_waiting": MAX_WAITING,
+                "request_timeout_seconds": DEADLINE.as_secs(),
+                "queue_timeout_seconds": QUEUE.as_secs(),
+                "backend_busy_timeout_seconds": 5.0,
+                "max_questions": 64,
+                "backend_questions_per_batch": 32,
+                "max_contexts": MAX_CONTEXTS,
+                "max_request_bytes": self.engine.max_request_bytes(),
+                "max_ttl_seconds": 86400,
+                "persistent_handles": false,
+                "automatic_recapture": true,
+                "explicit_context_recapture": false,
+                "snapshot_policy": "auto",
+                "automatic_sessions": "cookie_scoped_latest_context",
+                "automatic_ttl_seconds": TTL,
+                "automatic_lost_snapshot_recaptures": 1
+            }
+        })
     }
 }
+
 pub fn gateway_router(engine: Arc<Snapshots>) -> Router {
     let state = Arc::new(Gateway {
         engine,
@@ -528,7 +622,7 @@ pub fn gateway_router(engine: Arc<Snapshots>) -> Router {
             "/health",
             get(|State(g): State<Shared>| async move {
                 g.engine.health().await.map_err(upstream)?;
-                Ok::<_, Error>(Json(json!({"status":"ok","backend":"ok"})))
+                Ok::<_, Error>(Json(json!({"status": "ok", "backend": "ok"})))
             }),
         )
         .route(

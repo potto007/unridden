@@ -10,7 +10,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..Default::default()
     })
     .await?;
-    let question = json!({"type":"choice","instructions":"Which topic best fits?","criteria":{"garden":"Plants","food":"Cooking"}});
+    let question = json!({
+        "type": "choice",
+        "instructions": "Which topic best fits?",
+        "criteria": {
+            "garden": "Plants",
+            "food": "Cooking"
+        }
+    });
     let handle = engine
         .prepared_capability()
         .map(|_| engine.prepare("example", question.clone()))
@@ -29,7 +36,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             None => {
                 engine
                     .decide(
-                        json!({"state":state,"questions":{"topic":question}}),
+                        json!({"state": state, "questions": {"topic": question}}),
                         options,
                     )
                     .await?

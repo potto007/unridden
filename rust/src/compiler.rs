@@ -21,6 +21,7 @@ pub(crate) fn fields<'a>(
     }
     Ok(m)
 }
+
 fn canonical(v: &Value) -> String {
     match v {
         Value::Object(m) => {
@@ -49,6 +50,7 @@ fn canonical(v: &Value) -> String {
         _ => v.to_string(),
     }
 }
+
 pub(crate) fn clean(s: &str) -> Result<()> {
     if [
         "<|turn>",
@@ -66,6 +68,7 @@ pub(crate) fn clean(s: &str) -> Result<()> {
         Ok(())
     }
 }
+
 pub(crate) fn render(v: &Value, path: &str, nullable: bool) -> Result<String> {
     let s = match v {
         Value::String(s) => s.clone(),
@@ -76,6 +79,7 @@ pub(crate) fn render(v: &Value, path: &str, nullable: bool) -> Result<String> {
     clean(&s)?;
     Ok(s)
 }
+
 #[derive(Clone)]
 pub(crate) struct Question {
     pub id: String,
@@ -86,6 +90,7 @@ pub(crate) struct Question {
     pub block: String,
     pub instructions: String,
 }
+
 impl Question {
     pub fn parse(id: &str, q: &Value, labels: &[Value], path: &str) -> Result<Self> {
         let (kind, heading) = match q["type"].as_str() {
@@ -158,6 +163,7 @@ impl Question {
             instructions,
         })
     }
+
     pub fn reversed(&self) -> Result<Self> {
         let mut c = self.entries.clone();
         c.reverse();
@@ -168,7 +174,7 @@ impl Question {
         };
         let q = Self::parse(
             &self.id,
-            &json!({"type":self.kind,"instructions":self.instructions,"criteria":criteria}),
+            &json!({"type": self.kind, "instructions": self.instructions, "criteria": criteria}),
             &self.labels,
             "probe",
         )?;
@@ -178,12 +184,15 @@ impl Question {
         )?;
         Ok(q)
     }
+
     pub fn full_block(&self) -> String {
         format!("{}{REPLY}", self.block)
     }
+
     pub fn rubric(&self) -> String {
         format!("{SYSTEM}\n\n{}\n\nSTATE:", self.block)
     }
+
     pub fn payload(&self, state: &str, share: bool, rubric: Option<&str>) -> Value {
         let (content, bytes, version) = if let Some(h) = rubric {
             (format!("{h}\n{state}{REPLY}"), h.len(), PREPARED_VERSION)
@@ -196,9 +205,20 @@ impl Question {
             };
             (prefix + &self.full_block(), n, PROMPT_VERSION)
         };
-        json!({"id":self.id,"messages":[{"role":"user","content":content}],"answer_prefix":ANSWER,"labels":self.labels,"prompt_version":version,"shared_prefix_bytes":bytes})
+        json!({
+            "id": self.id,
+            "messages": [{
+                "role": "user",
+                "content": content
+            }],
+            "answer_prefix": ANSWER,
+            "labels": self.labels,
+            "prompt_version": version,
+            "shared_prefix_bytes": bytes
+        })
     }
 }
+
 pub(crate) fn questions(v: &Value, labels: &[Value], limit: usize) -> Result<Vec<Question>> {
     let m = v
         .as_object()

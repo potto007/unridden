@@ -8,6 +8,7 @@ use unridden::{CAPABILITY, Engine, GLIMMER, NativeConfig, Options};
 fn hash(v: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(v))
 }
+
 fn fixture(prepared: bool) -> (TempDir, NativeConfig) {
     let dir = tempdir().unwrap();
     let root = dir.path();
@@ -17,10 +18,21 @@ fn fixture(prepared: bool) -> (TempDir, NativeConfig) {
     fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
     let model = root.join("model");
     fs::write(&model, GLIMMER).unwrap();
-    let inventory = json!({"lib":hash(b"fixture")});
+    let inventory = json!({"lib": hash(b"fixture")});
     fs::create_dir(root.join("runtime")).unwrap();
     fs::write(root.join("runtime/lib"), b"fixture").unwrap();
-    let mut m = json!({"schema_version":2,"executable":"worker","executable_sha256":hash(script),"runtime_dir":"runtime","runtime_sha256":inventory,"runtime_bundle_sha256":hash(inventory.to_string()),"execution_mode":"full","generated_tokens":0,"callbacks_enabled":false,"llama_revision":"fixture"});
+    let mut m = json!({
+        "schema_version": 2,
+        "executable": "worker",
+        "executable_sha256": hash(script),
+        "runtime_dir": "runtime",
+        "runtime_sha256": inventory,
+        "runtime_bundle_sha256": hash(inventory.to_string()),
+        "execution_mode": "full",
+        "generated_tokens": 0,
+        "callbacks_enabled": false,
+        "llama_revision": "fixture"
+    });
     if prepared {
         m["prepared_capability"] = json!(CAPABILITY)
     }
@@ -39,11 +51,13 @@ const DIAG: Options = Options {
     diagnostics: true,
     probe: false,
 };
+
 fn question() -> Value {
-    json!({"type":"choice","criteria":{"z":"One","a":"Two"}})
+    json!({"type": "choice", "criteria": {"z": "One", "a": "Two"}})
 }
+
 fn request(id: &str) -> Value {
-    json!({"state":"note","questions":{(id):question()}})
+    json!({"state": "note", "questions": {(id):question()}})
 }
 #[tokio::test]
 async fn prepared_cold_warm_reverse_and_eviction() {
@@ -55,7 +69,7 @@ async fn prepared_cold_warm_reverse_and_eviction() {
     let reversed = e
         .prepare(
             "a",
-            json!({"type":"choice","criteria":{"a":"Two","z":"One"}}),
+            json!({"type": "choice", "criteria": {"a": "Two", "z": "One"}}),
         )
         .unwrap();
     assert_ne!(h.identity(), other.identity());
@@ -177,7 +191,16 @@ async fn pins_fallback_and_recoverable_errors() {
         .await
         .is_err()
     );
-    fs::write(&table,json!({"model_sha256":hash(GLIMMER),"runtime_sha256":e.profile()["runtime_sha256"],"prompt_version":unridden::PREPARED_VERSION}).to_string()).unwrap();
+    fs::write(
+        &table,
+        json!({
+            "model_sha256": hash(GLIMMER),
+            "runtime_sha256": e.profile()["runtime_sha256"],
+            "prompt_version": unridden::PREPARED_VERSION
+        })
+        .to_string(),
+    )
+    .unwrap();
     assert!(
         Engine::start(NativeConfig {
             calibration_table: Some(table),

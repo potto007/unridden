@@ -152,6 +152,8 @@ async def snapshots() -> None:
     fake.hello = FULL_HELLO if "--profile" in sys.argv else HELLO
     p = (await fake.start()).model_dump()
     p.update(model_sha256=arg("--model-sha256"), runtime_sha256=arg("--runtime-sha256"))
+    if p["profile"] == "full-v1":
+        p["steering_mode"] = False
     output(p)
     for line in sys.stdin:
         req = json.loads(line)
@@ -164,6 +166,7 @@ async def snapshots() -> None:
             )
         elif op == "save":
             directory = Path(req["directory"])
+            assert directory.is_absolute()
             files = await fake.save(sid, directory)
             data = dict(
                 type="saved",
@@ -172,6 +175,7 @@ async def snapshots() -> None:
             )
         elif op == "load":
             directory = Path(req["directory"])
+            assert directory.is_absolute()
             await fake.load(sid, directory, req["files"])
             manifest = json.loads((directory / "manifest.json").read_bytes())
             data = dict(
@@ -197,6 +201,8 @@ async def snapshots() -> None:
             if op == "promote":
                 assert req["steering"] is None
             data = (await getattr(fake, op)(**req)).model_dump()
+            if op == "evaluate" and req["questions"][0]["id"] == "wrong-parent":
+                data["questions"][0]["snapshot"]["parent"] = "different"
             if op == "evaluate":
                 data.update(
                     model_sha256=p["model_sha256"], runtime_sha256=p["runtime_sha256"]

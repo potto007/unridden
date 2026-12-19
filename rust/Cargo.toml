@@ -25,5 +25,4 @@ tokio = {version = "1", features = ["process","sync","time","rt","macros","io-ut
 uuid = {version = "1", features = ["v4"]}
 
 [dev-dependencies]
-tower = {version = "0.5", features = ["util"]}
 tempfile = "3"
