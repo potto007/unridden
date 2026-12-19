@@ -30,6 +30,7 @@ constexpr size_t MAX_PROTOCOL_BYTES = 4 * 1024 * 1024;
 constexpr int PROTOCOL_VERSION = 3;
 constexpr const char * MODEL_ID = "local-gemma-unridden-v1";
 constexpr const char * QWEN4_MODEL_ID = "local-qwen4-unridden-v1";
+constexpr const char * MUSE_GLIMMER_MODEL_ID = "local-muse-glimmer-unridden-v1";
 constexpr const char * PROMPT_VERSION = "unridden-gemma-choice-v1";
 constexpr const char * ANSWER_PREFIX = "Answer:\n";
 constexpr const char * LABEL_CANDIDATES = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -213,7 +214,8 @@ std::string prompt_to_string(const PromptT & prompt) {
 std::string render_prompt(
         const json & messages,
         const common_chat_templates * templates,
-        const std::string & answer_prefix) {
+        const std::string & answer_prefix,
+        bool is_muse_glimmer = false) {
     common_chat_templates_inputs inputs;
     // llama.cpp v0.4.1 moved the common library off nlohmann and onto its own
     // common_json. The protocol stays nlohmann, so the already-validated message
@@ -223,8 +225,22 @@ std::string render_prompt(
         common_json::parse(messages.dump()));
     inputs.enable_thinking = false;
     inputs.chat_template_kwargs["enable_thinking"] = "false";
+    if (is_muse_glimmer) {
+        inputs.chat_template_kwargs["reasoning_effort"] = "\"low\"";
+    }
     inputs.now = std::chrono::system_clock::time_point{};
-    return prompt_to_string(common_chat_templates_apply(templates, inputs).prompt) + answer_prefix;
+    const std::string rendered =
+        prompt_to_string(common_chat_templates_apply(templates, inputs).prompt);
+    if (is_muse_glimmer) {
+        // Muse Glimmer's template ends with "<|start|>assistant" and emits
+        // " to=self<|message|>...<|eom|><|start|>assistant to=user<|message|>".
+        // An empty self-turn before to=user matches its chat layout without
+        // generating tokens.
+        return rendered +
+            " to=self<|message|><|eom|><|start|>assistant to=user<|message|>" +
+            answer_prefix;
+    }
+    return rendered + answer_prefix;
 }
 
 std::string sha256_hex(const std::string & value) {
@@ -285,7 +301,8 @@ prepared_question prepare_question(
         const common_chat_templates * templates,
         const std::vector<std::string> & supported_labels,
         const std::vector<int> & supported_token_ids,
-        int context_size) {
+        int context_size,
+        bool is_muse_glimmer = false) {
     prepared_question prepared;
     prepared.id = row.at("id").get<std::string>();
     if (prepared.id.empty()) throw std::runtime_error("Empty question id");
@@ -305,7 +322,8 @@ prepared_question prepare_question(
         throw std::runtime_error("Labels differ from validated alphabet prefix");
     }
     reject_control_tokens(vocab, row.at("messages"));
-    prepared.prompt = render_prompt(row.at("messages"), templates, answer_prefix);
+    prepared.prompt = render_prompt(
+        row.at("messages"), templates, answer_prefix, is_muse_glimmer);
     prepared.tokens = tokenize(vocab, prepared.prompt);
     require_single_bos(vocab, prepared.tokens);
     if (prepared.tokens.size() > static_cast<size_t>(context_size)) {
@@ -325,13 +343,15 @@ prepared_question prepare_question(
 
 std::pair<std::vector<std::string>, std::vector<int>> validate_alphabet(
         const llama_vocab * vocab,
-        const common_chat_templates * templates) {
+        const common_chat_templates * templates,
+        bool is_muse_glimmer = false) {
     const json messages = json::array({
         {{"role", "user"}, {"content",
             "Choose one option.\n\nOPTIONS:\nA: first\nB: second\n\n"
             "Reply with one option label only."}},
     });
-    const std::string prompt = render_prompt(messages, templates, ANSWER_PREFIX);
+    const std::string prompt = render_prompt(
+        messages, templates, ANSWER_PREFIX, is_muse_glimmer);
     const auto prompt_tokens = tokenize(vocab, prompt);
     require_single_bos(vocab, prompt_tokens);
     std::vector<std::string> labels;
@@ -367,7 +387,8 @@ struct batch_holder {
 };
 
 enum class prefix_reuse_mode {
-    // Trim sequence 0 back to the prefix via llama_memory_seq_rm (Gemma 4).
+    // Trim sequence 0 back to the prefix via llama_memory_seq_rm
+    // (Gemma 4, Muse Glimmer).
     trim_seq0,
     // Keep the prefix immutable on sequence 0, copy to sequence 1 via
     // llama_memory_seq_cp, decode the suffix on sequence 1, then remove
@@ -722,14 +743,18 @@ int main(int argc, char ** argv) {
             throw std::runtime_error("Model architecture metadata is unavailable");
         }
         const std::string arch(architecture);
-        if (arch != "gemma4" && arch != "qwen4exp") {
-            throw std::runtime_error("Worker supports Gemma4 and Qwen4 only, got: " + arch);
+        if (arch != "gemma4" && arch != "qwen4exp" && arch != "muse-glimmer") {
+            throw std::runtime_error(
+                "Worker supports Gemma4, Qwen4, and Muse Glimmer only, got: " + arch);
         }
         const bool is_qwen4 = arch == "qwen4exp";
+        const bool is_muse_glimmer = arch == "muse-glimmer";
         if (is_qwen4 && config.batched) {
             throw std::runtime_error("Batched mode is not supported for recurrent architecture qwen4exp");
         }
-        const std::string model_id = is_qwen4 ? QWEN4_MODEL_ID : MODEL_ID;
+        const std::string model_id =
+            is_qwen4 ? QWEN4_MODEL_ID
+                     : (is_muse_glimmer ? MUSE_GLIMMER_MODEL_ID : MODEL_ID);
         const prefix_reuse_mode reuse_mode =
             is_qwen4 ? prefix_reuse_mode::copy_to_seq1 : prefix_reuse_mode::trim_seq0;
         char description[256];
@@ -738,7 +763,8 @@ int main(int argc, char ** argv) {
         }
         const llama_vocab * vocab = llama_model_get_vocab(model.get());
         auto templates = common_chat_templates_init(model.get(), "");
-        auto [labels, token_ids] = validate_alphabet(vocab, templates.get());
+        auto [labels, token_ids] =
+            validate_alphabet(vocab, templates.get(), is_muse_glimmer);
 
         auto context_params = llama_context_default_params();
         // Batched mode needs one sequence per question and room for the prefix
@@ -809,7 +835,8 @@ int main(int argc, char ** argv) {
                 std::set<std::string> ids;
                 for (const auto & row : rows) {
                     auto prepared = prepare_question(
-                        row, vocab, templates.get(), labels, token_ids, config.context);
+                        row, vocab, templates.get(), labels, token_ids,
+                        config.context, is_muse_glimmer);
                     if (!ids.insert(prepared.id).second) {
                         throw std::runtime_error("Duplicate question id");
                     }
