@@ -579,7 +579,6 @@ wheels = [
 
 [[package]]
 name = "unridden"
-version = "0.5.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },

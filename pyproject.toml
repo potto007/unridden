@@ -1,6 +1,6 @@
 [project]
 name = "unridden"
-version = "0.5.0"
+dynamic = ["version"]
 description = "A local, non-generative decision API: typed questions answered from final-position logits, with zero generated tokens."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -38,6 +38,10 @@ unridden-semif = "unridden.api.semif:main"
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "Cargo.toml"
+pattern = '(?m)^version = "(?P<version>[^"]+)"'
 
 [tool.hatch.build.targets.wheel]
 packages = ["unridden"]
