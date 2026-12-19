@@ -97,3 +97,104 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/v1/systemone", post(decide))
         .with_state(engine)
 }
+
+use crate::snapshots::Snapshots;
+use axum::extract::{Path, Query};
+use serde_json::json;
+use std::collections::HashMap;
+
+pub fn snapshot_router(v1: Option<Arc<Engine>>, snap: Arc<Snapshots>) -> Router {
+    let primary = v1.clone();
+    let backend = snap.clone();
+    let health = get(move || async move {
+        let status = backend.health().await?;
+        primary
+            .as_ref()
+            .map_or(Ok(status), |e| e.health())
+            .map(Json)
+    });
+    let app = if let Some(engine) = v1 {
+        Router::new()
+            .route(
+                "/v1/models",
+                get(|State(e): State<Arc<Engine>>| async move { Json(e.models()) }),
+            )
+            .route("/v1/decisions", post(decide))
+            .route("/v1/systemone", post(decide))
+            .with_state(engine)
+    } else {
+        let disabled = post(|| async { unavailable() });
+        Router::new()
+            .route("/v1/models", get(|| async { Json(json!({"models":[]})) }))
+            .route("/v1/decisions", disabled.clone())
+            .route("/v1/systemone", disabled)
+    };
+    app.route("/health", health)
+        .route(
+            "/v2/models",
+            get(|State(s): State<Arc<Snapshots>>| async move { Json(s.models()) }),
+        )
+        .route(
+            "/v2/snapshots",
+            post(|State(s): State<Arc<Snapshots>>, req: Request| async move {
+                s.create(body(req, s.max_request_bytes()).await?)
+                    .await
+                    .map(Json)
+            }),
+        )
+        .route(
+            "/v2/decisions",
+            post(|State(s): State<Arc<Snapshots>>, req: Request| async move {
+                s.decide(body(req, s.max_request_bytes()).await?)
+                    .await
+                    .map(Json)
+            }),
+        )
+        .route(
+            "/v2/state-evaluations",
+            post(|State(s): State<Arc<Snapshots>>, req: Request| async move {
+                s.state_eval(body(req, s.max_request_bytes()).await?)
+                    .await
+                    .map(Json)
+            }),
+        )
+        .route(
+            "/v2/rider",
+            post(|State(s): State<Arc<Snapshots>>, req: Request| async move {
+                s.ride(body(req, s.max_request_bytes()).await?)
+                    .await
+                    .map(Json)
+            }),
+        )
+        .route(
+            "/v2/snapshots/{id}",
+            get(
+                |State(s): State<Arc<Snapshots>>, Path(id): Path<String>| async move {
+                    s.metadata(&id).await.map(Json)
+                },
+            )
+            .delete(
+                |State(s): State<Arc<Snapshots>>, Path(id): Path<String>| async move {
+                    s.delete(&id).await.map(Json)
+                },
+            ),
+        )
+        .route("/v2/snapshots/{id}/vectors", get(vectors))
+        .with_state(snap)
+}
+async fn vectors(
+    State(s): State<Arc<Snapshots>>,
+    Path(id): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<Value>> {
+    let which = params.get("which").ok_or_else(|| invalid("query.which"))?;
+    let begin = params
+        .get("row_begin")
+        .map_or(Ok(0), |x| x.parse().map_err(|_| invalid("query.row_begin")))?;
+    let end = params
+        .get("row_end")
+        .and_then(|x| x.parse().ok())
+        .filter(|n| *n > 0)
+        .ok_or_else(|| invalid("query.row_end"))?;
+    s.vectors(&id, which, begin, end).await.map(Json)
+}

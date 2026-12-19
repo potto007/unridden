@@ -4,6 +4,24 @@ use unridden::{Engine, NativeConfig};
 
 #[derive(Parser)]
 struct Args {
+    #[arg(long)]
+    snapshots: bool,
+    #[arg(long, requires = "snapshots")]
+    no_v1: bool,
+    #[arg(long)]
+    snapshot_worker: Option<PathBuf>,
+    #[arg(long, default_value = "build/api-snapshot-worker/build.json")]
+    snapshot_manifest: PathBuf,
+    #[arg(long, default_value = "build/snapshots")]
+    snapshot_store_dir: PathBuf,
+    #[arg(long, default_value_t = 2147483648)]
+    snapshot_host_bytes: u64,
+    #[arg(long, default_value_t = 3600)]
+    snapshot_ttl: u64,
+    #[arg(long, default_value = "split18-30-v1")]
+    snapshot_profile: String,
+    #[arg(long)]
+    snapshot_reference: bool,
     #[arg(long, default_value = "127.0.0.1")]
     host: String,
     #[arg(long, default_value_t = 8090)]
@@ -75,21 +93,58 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         gate_config: a.gate_config,
         ..NativeConfig::default()
     };
-    let engine = Arc::new(Engine::start(c).await?);
-    let app = unridden::router(engine.clone());
+    let engine = if a.no_v1 {
+        None
+    } else {
+        Some(Arc::new(Engine::start(c.clone()).await?))
+    };
+    let snapshots = if a.snapshots {
+        let native = NativeConfig {
+            manifest: a.snapshot_manifest,
+            worker: a.snapshot_worker,
+            shard: None,
+            calibration_table: None,
+            gate_config: None,
+            batched: false,
+            ..c
+        };
+        let cfg = unridden::snapshots::SnapshotConfig {
+            native,
+            store: a.snapshot_store_dir,
+            host_bytes: a.snapshot_host_bytes,
+            default_ttl: a.snapshot_ttl,
+            profile: a.snapshot_profile,
+            reference: a.snapshot_reference,
+        };
+        Some(Arc::new(unridden::snapshots::Snapshots::start(cfg).await?))
+    } else {
+        None
+    };
+    let app = match &snapshots {
+        Some(s) => unridden::snapshot_router(engine.clone(), s.clone()),
+        None => unridden::router(engine.clone().ok_or("no enabled backend")?),
+    };
+    let close = async {
+        if let Some(e) = engine {
+            e.close().await
+        }
+        if let Some(s) = snapshots {
+            s.close().await
+        }
+    };
     #[cfg(unix)]
     if let Some(path) = a.uds {
         let socket = tokio::net::UnixListener::bind(&path)?;
         axum::serve(socket, app)
             .with_graceful_shutdown(shutdown())
             .await?;
-        engine.close().await;
+        close.await;
         return Ok(());
     }
     let socket = tokio::net::TcpListener::bind((a.host, a.port)).await?;
     axum::serve(socket, app)
         .with_graceful_shutdown(shutdown())
         .await?;
-    engine.close().await;
+    close.await;
     Ok(())
 }

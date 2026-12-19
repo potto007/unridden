@@ -10,7 +10,7 @@ mod native;
 pub use compiler::{PREPARED_VERSION, PROMPT_VERSION};
 pub use error::{Error, Result};
 #[cfg(feature = "server")]
-pub use http::router;
+pub use http::{router, snapshot_router};
 pub use native::NativeConfig;
 
 use calibration::Calibration;
@@ -417,3 +417,4 @@ impl Engine {
         Ok((body, raw))
     }
 }
+pub mod snapshots;
