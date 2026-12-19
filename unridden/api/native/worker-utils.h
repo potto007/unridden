@@ -10,6 +10,24 @@
 
 namespace unridden {
 
+template <typename Token>
+size_t rubric_prefix_tokens(
+        const std::vector<Token> & head,
+        const std::vector<Token> & prompt) {
+    if (head.empty() || head.size() > prompt.size()) return 0;
+    // The boundary token can merge with caller text. Keep it in the suffix.
+    return std::equal(head.begin(), head.end() - 1, prompt.begin()) ? head.size() - 1 : 0;
+}
+
+template <typename Token>
+bool exact_prefix(
+        const std::vector<Token> & cached,
+        const std::vector<Token> & prompt,
+        size_t prefix) {
+    return prefix > 0 && prefix < prompt.size() && cached.size() == prefix &&
+        std::equal(cached.begin(), cached.end(), prompt.begin());
+}
+
 struct vocabulary_summary {
     double allowed_mass;
     int argmax_token_id;

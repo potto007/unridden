@@ -213,6 +213,7 @@ def build(base: Path, output: Path) -> Row:
             "cuda_graphs": True,
         },
         "callbacks_enabled": False,
+        "prepared_capability": "rubric-prefix-v1",
         "generated_tokens": 0,
         "execution_mode": "full",
     }

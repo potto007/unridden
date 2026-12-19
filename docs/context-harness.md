@@ -6,7 +6,7 @@ expiry, invalidation and recovery. Applications do not create snapshot handles.
 
 The gateway loads no model. It calls the existing native snapshot service,
 which owns inference, immutable branches, restore and the memory budget.
-[ADR 0010](decisions/0010-explicit-context-harness.md) explains the division.
+[ADR 0010](adr/0010-explicit-context-harness.md) explains the division.
 [Deployment](gateway-deployment.md) covers local TCP, optional Unix sockets,
 remote HTTP and rollback.
 
@@ -128,7 +128,7 @@ incomplete bundle.
 For interactive questions arriving over time, send ordinary calls using the
 same persistent client. Automatic context reuse already applies. Answer streaming
 is not implemented; the current default favors a simple complete response.
-[Streaming assessment](decisions/0010-explicit-context-harness.md#batching-and-streaming)
+[Streaming assessment](adr/0010-explicit-context-harness.md#batching-and-streaming)
 explains the possible future tradeoff.
 
 ## Advanced manual control

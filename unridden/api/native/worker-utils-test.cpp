@@ -15,6 +15,23 @@ static void check(bool condition) {
 
 int main() {
     {
+        const std::vector<int> head{1, 2, 3, 4};
+        const std::vector<int> prompt{1, 2, 3, 42, 6};
+        const std::vector<int> next_state{1, 2, 3, 8, 7};
+        const std::vector<int> changed_template{1, 9, 3, 42, 6};
+        const auto n = unridden::rubric_prefix_tokens(head, prompt);
+        check(n == 3);
+        const std::vector<int> cached(prompt.begin(), prompt.begin() + n);
+        check(unridden::exact_prefix(cached, next_state, n));
+        check(!unridden::exact_prefix(cached, changed_template, n));
+        check(!unridden::exact_prefix(cached, prompt, n - 1));
+        check(!unridden::exact_prefix(cached, prompt, n + 1));
+        check(!unridden::exact_prefix(cached, cached, n));
+        check(unridden::rubric_prefix_tokens(head, changed_template) == 0);
+        check(unridden::rubric_prefix_tokens(head, cached) == 0);
+        check(unridden::rubric_prefix_tokens({}, prompt) == 0);
+    }
+    {
         const auto probabilities = unridden::stable_softmax({0.0, std::log(3.0)});
         check(close(probabilities.at(0), 0.25));
         check(close(probabilities.at(1), 0.75));

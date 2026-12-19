@@ -17,6 +17,11 @@ It is not a chat model, not a text generator, and not a drop-in replacement for
 a hosted service. It runs one llama.cpp child process on your own machine,
 answers one request at a time, and never samples or appends a token.
 
+**Rust integration.** [Link the library or run the standalone server](docs/rust.md).
+The same Rust engine serves embedded callers and HTTP. The guide covers
+prepared rubrics, snapshot profiles, the context gateway and migration
+checks against Python.
+
 ## Why Unridden
 
 Jonathan Haidt describes the mind as a rider on an elephant: the elephant is the
@@ -113,17 +118,17 @@ requests; the experimental application gateway manages cross-request snapshots.
 
 Questions are still evaluated one at a time by default; the request is not a
 single combined forward pass. See
-[docs/decisions/0002](docs/decisions/0002-share-state-prefix-within-a-request.md)
+[docs/adr/0002](docs/adr/0002-share-state-prefix-within-a-request.md)
 for why, and for the cost of the alternative. An opt-in worker mode
 (`--batched`) does evaluate a request's questions in one batched decode, which
 is faster and gives up that sibling independence:
-[docs/decisions/0004](docs/decisions/0004-optional-batched-question-evaluation.md)
+[docs/adr/0004](docs/adr/0004-optional-batched-question-evaluation.md)
 and [docs/results/batched-mode.md](docs/results/batched-mode.md).
 
 Unridden always reads the full depth of the model. An earlier proof of concept
 exited at block 18 of 30 with a head trained for one three-class task, and fell
 back to a full pass below a confidence threshold. It was set aside for the
-general API ([ADR 0001](docs/decisions/0001-full-depth-label-readout-in-an-owned-child.md));
+general API ([ADR 0001](docs/adr/0001-full-depth-label-readout-in-an-owned-child.md));
 the [whitepaper](docs/whitepaper.md) has the numbers.
 
 ![Early-exit cascade from the earlier proof of concept, not part of unridden: blocks 1 to 18 and a trained head answer when the top probability is at least 0.71, otherwise a full-depth pass reads the label logits](docs/images/early-exit-cascade.svg)
@@ -145,7 +150,7 @@ the [whitepaper](docs/whitepaper.md) has the numbers.
   about 5.5 GB for E4B and 17.7 GB for 26B-A4B on a 48 GB M4 Pro, so leave
   roughly 6 GiB and 18 GiB free. Those are estimates from one machine, not
   tested minimums
-  ([ADR 0013](docs/decisions/0013-macos-arm64-metal-worker-bundle.md),
+  ([ADR 0013](docs/adr/0013-macos-arm64-metal-worker-bundle.md),
   [results](docs/results/macos-arm64-metal.md)). The `/v2` snapshot worker
   runs on Linux only; a gateway on a Mac needs a snapshot backend on a Linux
   machine.
@@ -297,7 +302,7 @@ which records the model it was fitted on. The download adds the `SHA256SUMS` che
 attestation check when `gh` is installed; a failed attestation is a warning
 unless you pass `--require-attestation`. The download removes the compiler,
 not a check. See
-[ADR 0005](docs/decisions/0005-relocatable-prebuilt-worker-bundles.md).
+[ADR 0005](docs/adr/0005-relocatable-prebuilt-worker-bundles.md).
 
 One caveat on the published binaries: apart from the
 [macOS measurements](docs/results/macos-arm64-metal.md), which used the v0.5.0
@@ -414,7 +419,7 @@ Read these before trusting an answer.
   and 0.945 when wrong, and only 18 answers fall below 0.8. It must not gate
   decisions without task-specific calibration. A server started with
   `--calibration-table` adds a temperature-scaled readout and an escalation
-  gate verdict to `?diagnostics=true` ([ADR 0012](docs/decisions/0012-calibrated-confidence-on-the-wire.md));
+  gate verdict to `?diagnostics=true` ([ADR 0012](docs/adr/0012-calibrated-confidence-on-the-wire.md));
   the table is fitted per model, runtime and prompt version, and a freshly
   fitted one says `fitted_requires_held_out_validation` on every answer.
 - **Probabilities are conditional on the options you supplied.** High coverage of
@@ -488,7 +493,7 @@ Detailed validation reports and earlier benchmark records remain in
 Further reading: [docs/whitepaper.md](docs/whitepaper.md) for the whole
 story in one place, [docs/architecture.md](docs/architecture.md) for the process
 model and protocol, [docs/usecase-suites.md](docs/usecase-suites.md) for the
-suites and how to run them, and [docs/decisions/](docs/decisions/) for the five
+suites and how to run them, and [docs/adr/](docs/adr/) for the five
 decision records that shape v1.
 
 ## Licence and attribution

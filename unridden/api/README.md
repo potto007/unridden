@@ -47,7 +47,7 @@ to the manifest. Startup enforces the executable, runtime files, and runtime
 bundle hashes; the source and helper hashes are a build record and are not
 rechecked at startup. `python -m unridden.api.native.bundle pack|unpack`
 moves a bundle between machines
-([ADR 0005](../../docs/decisions/0005-relocatable-prebuilt-worker-bundles.md)).
+([ADR 0005](../../docs/adr/0005-relocatable-prebuilt-worker-bundles.md)).
 
 The llama.cpp revision is provenance, not a gate. Every hash above is enforced
 whatever the revision, and a revision other than the tested one only logs a
@@ -291,7 +291,7 @@ returns a successful partial result.
 ## Batched evaluation
 
 `ApiConfig.batched` (CLI and runner `--batched`) turns on the opt-in mode of
-[ADR 0004](../../docs/decisions/0004-optional-batched-question-evaluation.md).
+[ADR 0004](../../docs/adr/0004-optional-batched-question-evaluation.md).
 It is chosen when the worker starts, never per request, because it changes how
 the context is built. The worker then gives every question of a request its own
 KV sequence over one copy of the shared prefix and decodes all the remainders

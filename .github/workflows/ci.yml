@@ -37,6 +37,28 @@ jobs:
       - name: pytest
         run: uv run --no-sync pytest
 
+  rust:
+    name: Rust library and Python parity
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v10.2.0
+      - run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+      - run: cargo +1.95.0 fmt --check
+      - run: cargo +1.95.0 clippy --locked --all-targets --all-features -- -D warnings
+      - run: cargo +1.95.0 test --locked
+      - run: cargo +1.95.0 test --locked --all-features
+      - run: cargo +1.95.0 build --locked --features server --bins --examples
+      - name: Compare Python and Rust with CPU fixtures
+        working-directory: .
+        run: |
+          uv sync --frozen --dev --python 3.12
+          uv run --no-sync python -m pytest -q rust/tests
+          uv run --no-sync python -m scripts.unridden.rust_parity --fixture
+
   native:
     name: native helper test
     runs-on: ubuntu-latest

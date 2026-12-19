@@ -1,6 +1,6 @@
 # Full-depth snapshot profile: Gemma 4 E4B and E2B, 2026-09-27
 
-Profile `full-v1` ([ADR 0009](../decisions/0009-full-depth-snapshot-profile.md))
+Profile `full-v1` ([ADR 0009](../adr/0009-full-depth-snapshot-profile.md))
 on Gemma 4 E4B and E2B UD-Q4_K_XL, plus a split18-30-v1 regression on 26B-A4B
 UD-Q4_K_XL with the same new worker binary. llama.cpp v0.4.1 plus
 `gemma4-layer-range.patch`, RTX 5090, context 2048, batch/ubatch 256.
