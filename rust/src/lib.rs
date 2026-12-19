@@ -417,4 +417,8 @@ impl Engine {
         Ok((body, raw))
     }
 }
+#[cfg(feature = "server")]
+mod gateway;
 pub mod snapshots;
+#[cfg(feature = "server")]
+pub use gateway::gateway_router;

@@ -4,6 +4,8 @@ use unridden::{Engine, NativeConfig};
 
 #[derive(Parser)]
 struct Args {
+    #[arg(long, requires = "no_v1")]
+    gateway: bool,
     #[arg(long)]
     snapshots: bool,
     #[arg(long, requires = "snapshots")]
@@ -121,6 +123,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
     let app = match &snapshots {
+        Some(s) if a.gateway => unridden::gateway_router(s.clone()),
         Some(s) => unridden::snapshot_router(engine.clone(), s.clone()),
         None => unridden::router(engine.clone().ok_or("no enabled backend")?),
     };

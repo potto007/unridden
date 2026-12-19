@@ -79,6 +79,7 @@ async def pair(
     calibrate: bool = False,
     batched: bool = False,
     host_bytes: int = 2**31,
+    gateway: bool = False,
 ) -> AsyncIterator[tuple[httpx.AsyncClient, httpx.AsyncClient]]:
     m = fixture(path, model, bool(profile))
     sock = path / "s"
@@ -139,6 +140,8 @@ async def pair(
             "--snapshot-host-bytes",
             str(host_bytes),
         ]
+    if gateway:
+        args += ["--gateway"]
     cfg = ApiConfig(
         model_path=model_path,
         worker_path=worker,
@@ -171,7 +174,20 @@ async def pair(
                     base_url="http://local",
                 ) as rs,
             ):
-                yield py, rs
+                if gateway:
+                    from unridden.harness.app import create_app as make_gateway
+
+                    front = make_gateway(transport=httpx.ASGITransport(app=app))
+                    async with (
+                        front.router.lifespan_context(front),
+                        httpx.AsyncClient(
+                            transport=httpx.ASGITransport(app=front),
+                            base_url="http://local",
+                        ) as harness,
+                    ):
+                        yield harness, rs
+                else:
+                    yield py, rs
         finally:
             if proc.returncode is None:
                 proc.terminate()
@@ -394,3 +410,134 @@ async def test_store_full(tmp_path: Path) -> None:
         ]
         assert [r.status_code for r in responses] == [507, 507]
         equal(*[r.json() for r in responses])
+
+
+async def test_gateway(tmp_path: Path) -> None:
+    async with pair(tmp_path, profile="full-v1", gateway=True) as clients:
+        equal(*[(await c.get("/v1/models")).json() for c in clients])
+        results = []
+        for client in clients:
+            assert (await client.get("/health")).json() == {
+                "status": "ok",
+                "backend": "ok",
+            }
+            for route in [
+                "/v2/snapshots",
+                "/v2/rider",
+                "/v2/state-evaluations",
+                "/v1/systemone",
+            ]:
+                assert (await client.post(route, json={})).status_code == 404
+            created = await client.post("/v1/contexts", json={"state": BODY["state"]})
+            assert created.status_code == 201, created.text
+            cid = created.json()["context_id"]
+            assert (await client.get(f"/v1/contexts/{cid}")).json()[
+                "completed_blocks"
+            ] == 42
+            qs = {str(i): CHOICE for i in range(33)}
+            manual = await client.post(
+                "/v1/decisions", json={"questions": qs, "context_id": cid}
+            )
+            assert manual.status_code == 200, manual.text
+            result = manual.json()
+            assert result["execution"]["decision_batches"] == 2 and list(
+                result["answers"]
+            ) == list(qs)
+            assert (await client.delete(f"/v1/contexts/{cid}")).json() == {
+                "deleted": cid
+            }
+            assert (await client.get(f"/v1/contexts/{cid}")).status_code == 404
+            events = []
+            for body in [
+                BODY,
+                BODY | {"questions": {"x": SCORE}},
+                BODY | {"state": "changed"},
+                BODY,
+            ]:
+                reply = await client.post("/v1/decisions", json=body)
+                assert reply.status_code == 200, reply.text
+                assert reply.headers["cache-control"] == "no-store"
+                assert "httponly" in reply.headers["set-cookie"].lower()
+                data = reply.json()
+                assert data["usage"]["output_tokens"] == 0
+                usage = data["context_usage"]
+                assert "context_id" not in usage
+                events.append(
+                    [
+                        usage["cache"],
+                        usage["capture_reason"],
+                        data["answers"],
+                        data["usage"],
+                    ]
+                )
+            assert [e[0] for e in events] == ["miss", "hit", "miss", "miss"]
+            results.append([result["answers"], result["usage"], events])
+        equal(*results)
+
+
+@pytest.mark.parametrize("profile", ["split18-30-v1", "full-v1"])
+async def test_steering_and_bounds(tmp_path: Path, profile: str) -> None:
+    import base64
+    import struct
+
+    depth, width = (30, 2816) if profile == "split18-30-v1" else (42, 2560)
+    vector = {
+        "dtype": "f32",
+        "shape": [width],
+        "base64": base64.b64encode(struct.pack("<f", 1.0) * width).decode(),
+    }
+    steering = {"alpha": -0.5, "scope": "last", "vector": vector}
+    async with pair(tmp_path, profile=profile) as clients:
+        outputs = []
+        for c in clients:
+            created = await c.post(
+                "/v2/snapshots",
+                json={
+                    "input": {"kind": "context", "state": "x"},
+                    "checkpoints": [18, 30] if depth == 30 else [42],
+                    "ttl_seconds": 300,
+                },
+            )
+            assert created.status_code == 200, created.text
+            sid = created.json()["snapshots"][0]["id"]
+            request = {
+                "snapshot": {"id": sid, "relationship": "followup"},
+                "questions": {"n": NOUL},
+                "readout": {"completed_blocks": depth},
+            }
+            results = []
+            for extra in [
+                {},
+                {"steering": steering},
+                {},
+                {"steering": steering | {"vector": vector | {"shape": [width - 1]}}},
+            ]:
+                response = await c.post("/v2/decisions", json=request | extra)
+                results.append([response.status_code, normalize(response.json())])
+            assert [r[0] for r in results] == [
+                200,
+                200 if depth == 30 else 422,
+                200,
+                422,
+            ]
+            assert results[0][1]["answers"] == results[2][1]["answers"]
+            outputs.append(results)
+        equal(*outputs)
+
+
+async def test_transport(tmp_path: Path) -> None:
+    async with pair(tmp_path) as clients:
+        for data, media, status in [
+            (b"bad", "text/plain", 415),
+            (b"{", "application/json", 400),
+            (b"{}", "application/json", 422),
+            (b" " * 1048577, "application/json", 413),
+        ]:
+            replies = [
+                await c.post(
+                    "/v1/decisions", content=data, headers={"content-type": media}
+                )
+                for c in clients
+            ]
+            assert [r.status_code for r in replies] == [status, status]
+            equal(*[r.json() for r in replies])
