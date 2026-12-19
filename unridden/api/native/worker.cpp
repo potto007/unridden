@@ -1,6 +1,7 @@
 #include "chat.h"
 #include "llama.h"
 #include "nlohmann/json.hpp"
+#include "worker-tokenizer.h"
 #include "worker-utils.h"
 
 extern "C" {
@@ -163,20 +164,7 @@ void reject_incompatible_environment() {
     }
 }
 
-std::vector<llama_token> tokenize(
-        const llama_vocab * vocab, const std::string & text, bool add_special = true) {
-    const int count = llama_tokenize(
-        vocab, text.data(), text.size(), nullptr, 0, add_special, true);
-    if (count >= 0) throw std::runtime_error("Empty or invalid tokenization");
-    std::vector<llama_token> tokens(static_cast<size_t>(-count));
-    const int written = llama_tokenize(
-        vocab, text.data(), text.size(), tokens.data(), tokens.size(),
-        add_special, true);
-    if (written != static_cast<int>(tokens.size())) {
-        throw std::runtime_error("Tokenization size changed");
-    }
-    return tokens;
-}
+using unridden::tokenize;
 
 struct control_token_error : std::runtime_error {
     using std::runtime_error::runtime_error;
@@ -313,7 +301,8 @@ prepared_question prepare_question(
         const std::vector<int> & supported_token_ids,
         int context_size,
         bool is_muse_glimmer,
-        bool rubric_first) {
+        bool rubric_first,
+        const std::vector<llama_token> & answer_suffix) {
     prepared_question prepared;
     prepared.id = row.at("id").get<std::string>();
     if (prepared.id.empty()) throw std::runtime_error("Empty question id");
@@ -342,6 +331,12 @@ prepared_question prepare_question(
         throw budget_error("Prompt exceeds context size");
     }
     prepared.prefix_tokens = shared_prefix_tokens(row, vocab, prepared, rubric_first);
+    if (rubric_first && is_muse_glimmer &&
+            unridden::matches_answer_suffix(prepared.tokens, answer_suffix)) {
+        prepared.label_token_ids.assign(
+            supported_token_ids.begin(), supported_token_ids.begin() + prepared.labels.size());
+        return prepared;
+    }
     for (size_t index = 0; index < prepared.labels.size(); ++index) {
         const auto extended = tokenize(vocab, prepared.prompt + prepared.labels.at(index));
         const int token_id = unridden::single_suffix_token(prepared.tokens, extended);
@@ -826,6 +821,9 @@ int main(int argc, char ** argv) {
             {"execution_mode", "full"},
         };
         const bool supports_rubric = config.prepared_rubric && is_muse_glimmer && !config.batched;
+        const auto answer_suffix = supports_rubric
+            ? unridden::verified_answer_suffix(vocab, ANSWER_PREFIX, labels, token_ids)
+            : std::vector<llama_token>{};
         if (supports_rubric) hello["prepared_capability"] = "rubric-prefix-v1";
         std::string resident_id;
         std::vector<llama_token> resident;
@@ -871,7 +869,7 @@ int main(int argc, char ** argv) {
                 for (const auto & row : rows) {
                     auto prepared = prepare_question(
                         row, vocab, templates.get(), labels, token_ids,
-                        config.context, is_muse_glimmer, !prepared_id.empty());
+                        config.context, is_muse_glimmer, !prepared_id.empty(), answer_suffix);
                     if (!ids.insert(prepared.id).second) {
                         throw std::runtime_error("Duplicate question id");
                     }

@@ -164,6 +164,7 @@ def build(base: Path, output: Path, *, check_glimmer: bool = False) -> Row:
         source / "CMakeLists.txt",
         source / "build.py",
         source / "worker.cpp",
+        source / "worker-tokenizer.h",
         source / "worker-utils.h",
         source / "worker-utils-test.cpp",
     ]
