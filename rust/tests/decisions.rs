@@ -72,6 +72,10 @@ async fn prepared_cold_warm_reverse_and_eviction() {
             json!({"type": "choice", "criteria": {"a": "Two", "z": "One"}}),
         )
         .unwrap();
+    let mut changed = question();
+    changed["criteria"]["z"] = json!("Changed");
+    let edited = e.prepare("a", changed).unwrap();
+    assert_ne!(h.identity(), edited.identity());
     assert_ne!(h.identity(), other.identity());
     assert_ne!(h.identity(), reversed.identity());
     let mut cold = vec![];
@@ -88,7 +92,7 @@ async fn prepared_cold_warm_reverse_and_eviction() {
     }
     assert_eq!(cold[0], cold[2]);
     assert_ne!(cold[0].0, cold[1].0);
-    for handle in [&other, &reversed, &h] {
+    for handle in [&other, &reversed, &edited, &h] {
         let out = e
             .decide_prepared(handle, "q", json!("β"), DIAG)
             .await
@@ -97,7 +101,7 @@ async fn prepared_cold_warm_reverse_and_eviction() {
         assert_eq!(d["reused_tokens"], 0);
         assert_eq!(
             cold[1].0 == d["prompt_sha256"],
-            handle.identity() != reversed.identity()
+            handle.identity() != reversed.identity() && handle.identity() != edited.identity()
         );
     }
     for (i, state) in ["β", "α"].iter().enumerate() {
@@ -271,4 +275,40 @@ async fn reject_wrong_provenance_and_cross_rubric_replies() {
     calibrated.close().await;
     cfg.model_sha256 = Some(hash("wrong pin"));
     assert!(Engine::start(cfg).await.is_err());
+}
+
+#[tokio::test]
+async fn unprepared_fallback_requires_no_model_side_reuse() {
+    let (dir, c) = fixture(true);
+    for config in [
+        NativeConfig {
+            share_prefix: false,
+            ..c.clone()
+        },
+        NativeConfig {
+            batched: true,
+            ..c.clone()
+        },
+        {
+            let model = dir.path().join("other");
+            fs::write(&model, unridden::GEMMA).unwrap();
+            NativeConfig {
+                model,
+                model_sha256: Some(hash(unridden::GEMMA)),
+                ..c
+            }
+        },
+    ] {
+        let e = Engine::start(config).await.unwrap();
+        assert_eq!(e.prepared_capability(), None);
+        assert!(e.prepare("owner", question()).is_err());
+        for _ in 0..2 {
+            let v = e.decide(request("id"), DIAG).await.unwrap();
+            let d = &v["diagnostics"]["id"];
+            assert_eq!(d["prompt_version"], unridden::PROMPT_VERSION);
+            assert_eq!(d["reused_tokens"], 0);
+            assert_eq!(v["usage"]["output_tokens"], 0);
+        }
+        e.close().await;
+    }
 }
