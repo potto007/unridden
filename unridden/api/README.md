@@ -27,8 +27,8 @@ The build is create-only and verifies the base runtime before compiling:
 
 ```bash
 # 1. Produce the llama.cpp base runtime (headers + shared libraries). The
-#    default revision is the tested release v0.4.1; --revision takes any other
-#    tag or commit. --cuda-architectures keeps a CUDA build to your own GPU.
+#    stock worker uses b13102. Patched builds keep v0.4.1. Override either
+#    with --revision. --cuda-architectures limits compilation to your GPU.
 python scripts/unridden/build_base_runtime.py \
   --out build/llama-base --cuda --cuda-architectures 120
 

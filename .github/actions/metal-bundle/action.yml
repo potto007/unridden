@@ -31,7 +31,7 @@ runs:
       shell: bash
       run: >-
         uv run --no-sync python -m unridden.api.native.build
-        --base build/llama-base --output build/api-worker
+        --base build/llama-base --output build/api-worker --check-glimmer
 
     - name: Pack the bundle
       id: pack
@@ -57,14 +57,14 @@ runs:
           --directory "${relocated}"
         uv run --no-sync python - "${relocated}/build.json" <<'PY'
         import json, sys
-        from unridden.api.native.build import TESTED_LLAMA_REVISION
+        from scripts.unridden.build_base_runtime import V1_LLAMA_REVISION
         from unridden.api.native.bundle import MACOS_MINIMUM
         manifest = json.load(open(sys.argv[1]))
         assert manifest["platform"] == "macos-arm64", manifest["platform"]
         assert manifest["backend"] == "metal", manifest["backend"]
         assert manifest["macos_deployment_target"] == MACOS_MINIMUM, manifest
-        assert manifest["llama_revision"] == TESTED_LLAMA_REVISION
-        assert manifest["tested_revision"] is True
+        assert manifest["llama_revision"] == V1_LLAMA_REVISION
+        assert manifest["tested_revision"] is False
         names = manifest["runtime_sha256"]
         assert any(n.startswith("libggml-metal.") for n in names), names
         assert all(n.endswith(".dylib") for n in names), names

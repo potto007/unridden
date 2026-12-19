@@ -269,15 +269,13 @@ whatever the revision turns out to be, so a build from another llama.cpp is
 verified exactly as strictly as the tested one. What the revision buys is the
 ability to say which llama.cpp produced a published number.
 
-The project is tested against one release, recorded in
-`unridden/api/native/build.py` as both a tag and the commit that tag resolved
-to. `build_base_runtime.py` fetches that tag by default; `--revision` builds any
-other tag or commit. Asking for the tested tag is checked against the recorded
-commit, so a tag that upstream moves fails the build instead of silently
-substituting a different tree. Building anything else logs one warning: the
-measurements in `docs/results/` were taken on the tested revision and may not
-reproduce. It is never a refusal. `GET /v1/models` reports the live values as
-`runtime.llama_revision` and `runtime.tested_revision`.
+The stock worker uses llama.cpp `b13102` for Muse Glimmer support. Patched
+builds keep the snapshot base `v0.4.1`. Both tags must resolve to their
+recorded commits. `--revision` overrides either default. Only the historical
+measurement pin sets `runtime.tested_revision` on `GET /v1/models`. Other
+revisions log a warning that those measurements may differ. Check
+`runtime.llama_revision` for the actual build and
+[ADR 0016](adr/0016-glimmer-runtime.md) for the tokenizer check.
 
 Answers really can move between revisions, because upstream kernels change. See
 [results/llama-v0.4.1-revalidation.md](results/llama-v0.4.1-revalidation.md) for

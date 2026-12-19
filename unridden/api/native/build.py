@@ -112,7 +112,7 @@ def stage_runtime(
             raise ValueError(f"Runtime copy differs for {name}")
 
 
-def build(base: Path, output: Path) -> Row:
+def build(base: Path, output: Path, *, check_glimmer: bool = False) -> Row:
     base = base.resolve()
     output = output.resolve()
     if output.exists():
@@ -124,6 +124,8 @@ def build(base: Path, output: Path) -> Row:
         f"-DLLAMA_BUILD={base / 'runtime'}",
         "-DCMAKE_BUILD_TYPE=Release",
     ]
+    if check_glimmer:
+        configure_options.append("-DUNRIDDEN_CHECK_GLIMMER=ON")
     # The worker links the base's dylibs, so it targets the macOS release they
     # were built for; a newer target would make it the stricter of the two.
     deployment_target = base_manifest.get("macos_deployment_target")
@@ -165,6 +167,8 @@ def build(base: Path, output: Path) -> Row:
         source / "worker-utils.h",
         source / "worker-utils-test.cpp",
     ]
+    if check_glimmer:
+        source_files.append(source / "glimmer-vocab-test.cpp")
     sha_source = sha256_helper(headers)
     sha_header = sha_source.with_suffix(".h")
     revision = str(base_manifest["llama_revision"])
@@ -225,9 +229,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--check-glimmer",
+        action="store_true",
+        help="require a working Muse Glimmer tokenizer in the linked runtime",
+    )
     args = parser.parse_args()
     try:
-        manifest = build(args.base, args.output)
+        manifest = build(args.base, args.output, check_glimmer=args.check_glimmer)
     except (TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
     print(json.dumps(manifest, indent=2))

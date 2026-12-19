@@ -5,11 +5,10 @@ llama.cpp happens to be installed. It links one recorded revision, and both the
 build manifest and the API startup check verify that the shared libraries on
 disk still hash to what the manifest recorded. This script creates that base.
 
-The default is the release this project is tested against, `TESTED_LLAMA_TAG`.
-`--revision` builds any other tag or commit instead: the hash checks are the
-same, only the published measurements stop applying, which the build says out
-loud. Fetching the tested tag also checks that it still resolves to the
-recorded commit, so a moved tag is a build failure rather than a silent swap.
+Stock builds use the V1 pin for Muse Glimmer. Patched builds retain the base
+used by the snapshot worker. Both tags must resolve to the recorded commits.
+`--revision` overrides either default. Only the historical measurement pin
+sets `tested_revision` in the manifest.
 
 The output directory is the `--base` argument of `unridden.api.native.build`
 and contains exactly three things:
@@ -70,6 +69,8 @@ from unridden.api.native.build import (
 from unridden.api.native.bundle import MACOS_MINIMUM, MACOS_PLATFORM, host_platform
 
 UPSTREAM_REPOSITORY = "https://github.com/ggml-org/llama.cpp.git"
+V1_LLAMA_TAG = "b13102"
+V1_LLAMA_REVISION = "7ec7912a93d09252f9ff24029c2a17e41201384a"
 MAX_JOBS = 4
 
 # `llama-common` pulls in the rest; the others are listed so a missing one is a
@@ -150,16 +151,19 @@ def resolve_commit(source: Path, name: str) -> str:
     return commit
 
 
+def default_revision(patches: list[Path]) -> str:
+    return TESTED_LLAMA_TAG if patches else V1_LLAMA_TAG
+
+
 def check_tested_ref(revision: str, commit: str) -> bool:
-    """Refuse a tested ref that moved; warn for anything else untested."""
-    if revision not in {TESTED_LLAMA_TAG, TESTED_LLAMA_REVISION}:
-        return is_tested_revision(commit)
-    if commit != TESTED_LLAMA_REVISION:
-        raise ValueError(
-            f"{revision} resolves to {commit}, not the recorded tested commit "
-            f"{TESTED_LLAMA_REVISION}; upstream moved the tag"
-        )
-    return True
+    """Verify both pins and preserve the published measurement boundary."""
+    for tag, expected in (
+        (V1_LLAMA_TAG, V1_LLAMA_REVISION),
+        (TESTED_LLAMA_TAG, TESTED_LLAMA_REVISION),
+    ):
+        if revision in (tag, expected) and commit != expected:
+            raise ValueError(f"{revision} resolves to {commit}, expected {expected}")
+    return is_tested_revision(commit)
 
 
 def export_headers(source: Path, name: str, headers: Path) -> None:
@@ -503,10 +507,8 @@ def main() -> None:
     )
     parser.add_argument(
         "--revision",
-        default=TESTED_LLAMA_TAG,
-        help=f"llama.cpp tag or commit to build; default {TESTED_LLAMA_TAG}, the "
-        "release this project is tested against. Any other value builds and "
-        "verifies the same way but is reported as untested",
+        help=f"llama.cpp tag or commit (default {V1_LLAMA_TAG} for stock builds, "
+        f"{TESTED_LLAMA_TAG} with --patch to preserve the snapshot base)",
     )
     parser.add_argument(
         "--llama-source",
@@ -586,7 +588,7 @@ def main() -> None:
     try:
         manifest = build(
             args.out.resolve(),
-            revision=args.revision,
+            revision=args.revision or default_revision(args.patches),
             llama_source=args.llama_source,
             repository=args.repository,
             cuda=args.cuda,
