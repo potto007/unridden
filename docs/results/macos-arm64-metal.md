@@ -242,7 +242,7 @@ makes no claim about energy per answer.
 - The E4B and 26B-A4B answers on the Mac are not bit-identical to the RTX 5090
   answers. The suite totals differ by one question per model, and individual
   suites differ by up to three. The determinism claim holds per configuration,
-  as [ADR 0005](../decisions/0005-relocatable-prebuilt-worker-bundles.md) says.
+  as [ADR 0005](../adr/0005-relocatable-prebuilt-worker-bundles.md) says.
 - The use-case suites are the project's own authored cases, not a public
   benchmark. See the [matched comparison](gemma4-e4b-vs-26b-usecases.md) for
   their limits.

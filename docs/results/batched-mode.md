@@ -1,7 +1,7 @@
 # Batched question evaluation
 
 Run on 2026-09-21, one RTX 5090, Gemma 4 26B-A4B UD-Q4_K_XL. Decision record:
-[0004](../decisions/0004-optional-batched-question-evaluation.md).
+[0004](../adr/0004-optional-batched-question-evaluation.md).
 
 **Every number on this page was measured on llama.cpp release `v0.4.1`, commit
 `b29c606e28a01b1bc8c1351026a0fa6e616bf6c4`**, with a worker built from this

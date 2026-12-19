@@ -10,7 +10,7 @@ whose snapshot bundles support E4B. The manifests of its `cuda13` and `cuda12`
 bundles list `full-v1` beside `split18-30-v1`, and the `cuda13` bundle ran this
 guide on an RTX 5090. The v0.4.0 snapshot bundle supports only `split18-30-v1`
 for 26B-A4B, so replace it if you have it. There is no snapshot bundle for
-macOS or for CPU. See [ADR 0009](decisions/0009-full-depth-snapshot-profile.md)
+macOS or for CPU. See [ADR 0009](adr/0009-full-depth-snapshot-profile.md)
 and the [qualification results](results/full-depth-snapshots.md), which were
 measured on a source build.
 

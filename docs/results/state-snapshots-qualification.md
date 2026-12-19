@@ -1,6 +1,6 @@
 # State snapshots: split18-30-v1 qualification, 2026-09-22
 
-Profile `split18-30-v1` ([ADR 0006](../decisions/0006-split-execution-for-state-snapshots.md)),
+Profile `split18-30-v1` ([ADR 0006](../adr/0006-split-execution-for-state-snapshots.md)),
 worker `build/snapshot-worker`, llama.cpp v0.4.1 plus
 `gemma4-layer-range.patch`, Gemma 4 26B-A4B UD-Q4_K_XL, RTX 5090 (sm_120),
 context 2048, batch/ubatch 256, CUDA fusion and graphs on. Harness:

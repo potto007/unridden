@@ -3,7 +3,7 @@
 Run on 2026-09-21 on one RTX 5090 with Gemma 4 26B-A4B UD-Q4_K_XL. This page
 exists because this project stopped hard-pinning one llama.cpp commit and
 started recording a tested default instead
-([0003](../decisions/0003-tested-default-revision-instead-of-a-hard-pin.md)).
+([0003](../adr/0003-tested-default-revision-instead-of-a-hard-pin.md)).
 Moving the tested revision changes which kernels run, so the harness and the
 suites were re-run rather than reattributed.
 

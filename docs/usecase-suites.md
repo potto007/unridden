@@ -82,7 +82,7 @@ PYTHONPATH=. python scripts/unridden/run_usecase_suites.py \
   one-full-prefill-per-question behaviour. Both change the prefill batch shape,
   so hold them fixed when comparing two runs.
 - `--batched` turns on the opt-in batched mode of
-  [decisions/0004](decisions/0004-optional-batched-question-evaluation.md), and
+  [adr/0004](adr/0004-optional-batched-question-evaluation.md), and
   `--batched-context` sizes its KV cache. It too changes the batch shape, so it
   is a third configuration to hold fixed, not a free speedup. The run records
   all four settings in `run.json`.

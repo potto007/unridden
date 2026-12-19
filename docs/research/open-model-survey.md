@@ -258,7 +258,7 @@ rather than a bare constant), `:856` (`INSTABILITY_BAND = 5e-2`),
 that the parity gate stays fixed while only the rescore trigger widens).
 
 Unridden's batched mode deliberately gives up sibling independence
-(`docs/decisions/0004-optional-batched-question-evaluation.md`,
+(`docs/adr/0004-optional-batched-question-evaluation.md`,
 `docs/architecture.md:126-133`). A near-tie rescore reclaims most of what that
 costs: when a question's top two label logits sit within a band, re-evaluate
 that one question alone on the sequential path, which is the shape unridden

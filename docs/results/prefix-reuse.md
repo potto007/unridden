@@ -1,7 +1,7 @@
 # Shared-prefix reuse
 
 Run on 2026-09-21, one RTX 5090, Gemma 4 26B-A4B UD-Q4_K_XL. Decision record:
-[0002](../decisions/0002-share-state-prefix-within-a-request.md).
+[0002](../adr/0002-share-state-prefix-within-a-request.md).
 
 **Every number on this page was measured on llama.cpp revision
 `afeebe103bd99cda8f5dfaefcabadf890db7fda7`.** The tested revision is now

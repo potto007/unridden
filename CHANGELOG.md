@@ -230,7 +230,7 @@ original filenames.
   `gh attestation verify` when `gh` is installed (`--require-attestation`
   makes a missing or failing check fatal instead of a warning), and unpacks
   into a `--output` that must not already exist
-  ([ADR 0005](docs/decisions/0005-relocatable-prebuilt-worker-bundles.md)).
+  ([ADR 0005](docs/adr/0005-relocatable-prebuilt-worker-bundles.md)).
 - `unridden.api.native.bundle`, which defines the install layout
   (`build.json`, `build/unridden-worker`, `runtime/*.so*`) and packs and
   unpacks it. `ApiConfig`'s defaults already point inside it, so a bundle
@@ -312,7 +312,7 @@ page says otherwise.
   of the prefix the questions of a request have in common, and the worker
   keeps that prefix's KV cells across the questions instead of re-prefilling
   them, with an exact 0.0 isolation check in the validation harness
-  ([ADR 0002](docs/decisions/0002-share-state-prefix-within-a-request.md),
+  ([ADR 0002](docs/adr/0002-share-state-prefix-within-a-request.md),
   [results](docs/results/prefix-reuse.md)).
 - Opt-in batched question evaluation. `ApiConfig.batched` (CLI, runner and
   worker `--batched`) gives every question of a request its own KV sequence over
@@ -321,7 +321,7 @@ page says otherwise.
   sizes the unified KV cache and may not exceed `max_questions * context_size`.
   The default stays sequential and reproduces the recorded v0.4.1 suite run bit
   for bit
-  ([ADR 0004](docs/decisions/0004-optional-batched-question-evaluation.md),
+  ([ADR 0004](docs/adr/0004-optional-batched-question-evaluation.md),
   [results](docs/results/batched-mode.md)).
 - A batched worker names the regime that answered each request in the public
   response body as `evaluation: {mode, fallback}`, and a request that needs more
@@ -336,7 +336,7 @@ page says otherwise.
   other revision, and an untested revision logs one warning at startup instead
   of being refused. `GET /v1/models` reports `runtime.llama_revision` and
   `runtime.tested_revision`
-  ([ADR 0003](docs/decisions/0003-tested-default-revision-instead-of-a-hard-pin.md),
+  ([ADR 0003](docs/adr/0003-tested-default-revision-instead-of-a-hard-pin.md),
   [re-validation results](docs/results/llama-v0.4.1-revalidation.md)).
 - `build_base_runtime.py --cuda-architectures`, passed through as
   `CMAKE_CUDA_ARCHITECTURES`. Omitted, llama.cpp's own default applies.
@@ -361,7 +361,7 @@ page says otherwise.
 - A whitepaper (`docs/whitepaper.md`) covering the design, the measured
   results, and a generative baseline measured with llama-bench on the
   identical GGUF.
-- Architecture decision records under `docs/decisions` and measured results
+- Architecture decision records under `docs/adr` and measured results
   under `docs/results`.
 - Community and governance files: Apache-2.0 license, NOTICE, contribution
   guide with DCO sign-off, Code of Conduct, security policy, issue and pull

@@ -1,10 +1,10 @@
 # Architecture
 
 How a request becomes a set of label probabilities, and what keeps that process
-auditable. Decisions behind it: [0001](decisions/0001-full-depth-label-readout-in-an-owned-child.md),
-[0002](decisions/0002-share-state-prefix-within-a-request.md),
-[0003](decisions/0003-tested-default-revision-instead-of-a-hard-pin.md) and
-[0004](decisions/0004-optional-batched-question-evaluation.md).
+auditable. Decisions behind it: [0001](adr/0001-full-depth-label-readout-in-an-owned-child.md),
+[0002](adr/0002-share-state-prefix-within-a-request.md),
+[0003](adr/0003-tested-default-revision-instead-of-a-hard-pin.md) and
+[0004](adr/0004-optional-batched-question-evaluation.md).
 
 ## Process model
 
@@ -128,7 +128,7 @@ reuse on or off changes batch shapes, and about 1% of borderline questions move;
 see [results/prefix-reuse.md](results/prefix-reuse.md).
 
 Rules 3 and 4 describe the default sequential worker. The opt-in batched mode of
-[0004](decisions/0004-optional-batched-question-evaluation.md) gives up rule 3
+[0004](adr/0004-optional-batched-question-evaluation.md) gives up rule 3
 deliberately: it uses one request-wide split so all the questions can share one
 prefill, which makes a result depend on its siblings. Rules 1, 2, 5 and 6 hold
 there unchanged, and each question's tokens still carry only their own KV
@@ -246,7 +246,7 @@ rechecks that the executable is the one the manifest names, its hash, every
 runtime file hash, the bundle hash, and those three invariants, and refuses to
 start on any mismatch. Resolving against the manifest is what lets a bundle be
 unpacked anywhere and verify the same
-([ADR 0005](decisions/0005-relocatable-prebuilt-worker-bundles.md)); a schema 1
+([ADR 0005](adr/0005-relocatable-prebuilt-worker-bundles.md)); a schema 1
 manifest from before 0.2.0 keeps its absolute paths and is checked the same way. The invariants are checked against the handshake the
 worker reports for the flags the backend actually passed, not against the
 manifest's recorded `runtime_config`: starting with `--context 4096` leaves the
@@ -282,5 +282,5 @@ reproduce. It is never a refusal. `GET /v1/models` reports the live values as
 Answers really can move between revisions, because upstream kernels change. See
 [results/llama-v0.4.1-revalidation.md](results/llama-v0.4.1-revalidation.md) for
 the measured size of that effect, and
-[0003](decisions/0003-tested-default-revision-instead-of-a-hard-pin.md) for why
+[0003](adr/0003-tested-default-revision-instead-of-a-hard-pin.md) for why
 a hard pin was the wrong instrument.
