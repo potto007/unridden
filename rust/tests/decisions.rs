@@ -212,3 +212,63 @@ async fn pins_fallback_and_recoverable_errors() {
     fs::write(dir.path().join("runtime/lib"), "different").unwrap();
     assert!(Engine::start(c).await.is_err());
 }
+
+#[tokio::test]
+async fn reject_wrong_provenance_and_cross_rubric_replies() {
+    let (dir, mut cfg) = fixture(true);
+    let e = Engine::start(cfg.clone()).await.unwrap();
+    let h = e.prepare("owner", question()).unwrap();
+    for mark in [
+        "<|turn>",
+        "<turn|>",
+        "<|channel>",
+        "<channel|>",
+        "<|thought>",
+        "<thought|>",
+    ] {
+        let mut q = question();
+        q["criteria"]["z"] = json!({"nested": [mark]});
+        assert!(e.prepare("owner", q).is_err());
+        assert_eq!(
+            e.decide_prepared(&h, "id", json!([mark]), DIAG)
+                .await
+                .unwrap_err()
+                .code,
+            "unsupported_content"
+        );
+    }
+    assert_eq!(
+        e.decide_prepared(&h, "wrong-rubric", json!("state"), DIAG)
+            .await
+            .unwrap_err()
+            .status,
+        500
+    );
+    assert_eq!(e.prepared_capability(), None);
+    let path = dir.path().join("calibration.json");
+    let binding = json!({
+        "model_sha256": hash(GLIMMER),
+        "runtime_sha256": e.profile()["runtime_sha256"],
+        "prompt_version": unridden::PROMPT_VERSION
+    });
+    cfg.calibration_table = Some(path.clone());
+    for dimension in ["model_sha256", "runtime_sha256", "prompt_version"] {
+        let mut bad = binding.clone();
+        bad[dimension] = json!(hash("different"));
+        fs::write(&path, bad.to_string()).unwrap();
+        assert!(Engine::start(cfg.clone()).await.is_err());
+    }
+    fs::write(&path, binding.to_string()).unwrap();
+    let calibrated = Engine::start(cfg.clone()).await.unwrap();
+    assert_eq!(calibrated.prepared_capability(), None);
+    assert!(calibrated.prepare("owner", question()).is_err());
+    let fallback = calibrated.decide(request("q"), DIAG).await.unwrap();
+    assert_eq!(
+        fallback["diagnostics"]["q"]["prompt_version"],
+        unridden::PROMPT_VERSION
+    );
+    assert!(fallback["diagnostics"]["q"]["calibration"].is_object());
+    calibrated.close().await;
+    cfg.model_sha256 = Some(hash("wrong pin"));
+    assert!(Engine::start(cfg).await.is_err());
+}

@@ -77,7 +77,18 @@ def v1() -> None:
         if first == "overflow":
             print("x" * 10000, flush=True)
             continue
-        if first == "budget" or "<|turn>" in line:
+        if first == "budget" or any(
+            token in q["messages"][0]["content"]
+            for q in qs
+            for token in (
+                "<|turn>",
+                "<turn|>",
+                "<|channel>",
+                "<channel|>",
+                "<|thought>",
+                "<thought|>",
+            )
+        ):
             output(
                 dict(
                     type="error",
@@ -132,6 +143,8 @@ def v1() -> None:
                     timing_ms=0.5,
                 )
             )
+        if first == "wrong-rubric":
+            result["prepared_id"] = "f" * 64
         if first == "corrupt":
             result["generated_tokens"] = 1
         if first == "wrong":

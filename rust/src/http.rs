@@ -51,8 +51,23 @@ pub(crate) async fn body(req: Request, limit: usize) -> Result<Value> {
     if bytes.is_empty() {
         return Err(invalid("body"));
     }
-    serde_json::from_slice(&bytes)
-        .map_err(|_| Error::new(400, "malformed_json", "request body is not valid JSON"))
+    serde_json::from_slice(&bytes).map_err(|error| {
+        let token = bytes
+            .split(|b| *b == b'\n')
+            .nth(error.line().saturating_sub(1))
+            .and_then(|line| line.get(error.column().saturating_sub(1)..))
+            .unwrap_or_default()
+            .split(|b| b.is_ascii_whitespace() || matches!(*b, b',' | b']' | b'}'))
+            .next()
+            .unwrap_or_default();
+        if matches!(token, b"NaN" | b"Infinity" | b"-Infinity")
+            || error.to_string().starts_with("number out of range")
+        {
+            invalid("body")
+        } else {
+            Error::new(400, "malformed_json", "request body is not valid JSON")
+        }
+    })
 }
 
 fn flag(query: &HashMap<String, String>, key: &str) -> Result<bool> {

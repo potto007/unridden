@@ -23,7 +23,7 @@ from unridden.api.schema import MODEL_ID, MUSE_GLIMMER_MODEL_ID, QWEN4_MODEL_ID
 ROOT = Path(__file__).resolve().parents[2]
 SERVER = Path(
     os.getenv("UNRIDDEN_TEST_SERVER", ROOT / "rust/target/debug/unridden-server")
-)
+).resolve()
 Row = dict[str, Any]
 CHOICE = {
     "type": "choice",
@@ -136,7 +136,7 @@ async def pair(
             "--snapshot-manifest",
             str(manifest),
             "--snapshot-store-dir",
-            str(path / "rust-store"),
+            "rust-store",
             "--snapshot-host-bytes",
             str(host_bytes),
         ]
@@ -159,7 +159,7 @@ async def pair(
     )
     app = create_app(cfg)
     async with app.router.lifespan_context(app):
-        proc = await asyncio.create_subprocess_exec(*args)
+        proc = await asyncio.create_subprocess_exec(*args, cwd=path)
         try:
             async with asyncio.timeout(12):
                 while not sock.exists():
@@ -236,6 +236,20 @@ async def test_v1(tmp_path: Path, model: str, batched: bool, calibrate: bool) ->
             ("", BODY | {"model": "unknown"}, 404),
             ("", BODY | {"extra": False}, 422),
             ("", BODY | {"questions": {}}, 422),
+            ("", BODY | {"state": None}, 422),
+            ("", BODY | {"state": 1}, 422),
+            ("", BODY | {"questions": {"q": SCORE | {"criteria": [None, "ok"]}}}, 422),
+            ("", BODY | {"questions": {"q": CHOICE | {"instructions": False}}}, 422),
+            (
+                "",
+                BODY
+                | {
+                    "questions": {
+                        "q": CHOICE | {"instructions": {"text": "<|thought>"}}
+                    }
+                },
+                422,
+            ),
             ("", BODY | {"state": "<|turn>"}, 422),
             ("", BODY | {"questions": {"n": {"type": "noul"}}}, 422),
             (
@@ -531,6 +545,11 @@ async def test_transport(tmp_path: Path) -> None:
             (b"bad", "text/plain", 415),
             (b"{", "application/json", 400),
             (b"{}", "application/json", 422),
+            (b'{"state": [NaN]}', "application/json", 422),
+            (b'{"state": [-Infinity]}', "application/json", 422),
+            (b'{"state": [Infinity]}', "application/json", 422),
+            (b'{"state": [1e999]}', "application/json", 422),
+            (b'{"state": "NaN", "questions":', "application/json", 400),
             (b" " * 1048577, "application/json", 413),
         ]:
             replies = [

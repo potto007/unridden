@@ -290,7 +290,11 @@ impl Engine {
     pub async fn decide(&self, request: Value, options: Options) -> Result<Value> {
         self.bounds(&request)?;
         fields(&request, "model state questions", "body")?;
-        let state = render(&request["state"], "body.state", false)?;
+        let state = render(
+            request.get("state").ok_or_else(|| invalid("body.state"))?,
+            "body.state",
+            false,
+        )?;
         let qs = questions(
             &request["questions"],
             alphabet(&self.profile)?,

@@ -74,7 +74,7 @@ pub(crate) fn render(v: &Value, path: &str, nullable: bool) -> Result<String> {
         Value::String(s) => s.clone(),
         Value::Object(_) | Value::Array(_) => canonical(v),
         Value::Null if nullable => String::new(),
-        _ => return Err(invalid(path)),
+        _ => return Err(invalid(format!("{path}.str"))),
     };
     clean(&s)?;
     Ok(s)

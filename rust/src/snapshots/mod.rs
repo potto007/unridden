@@ -389,7 +389,12 @@ impl Snapshots {
         model(r)?;
         let input = &r["input"];
         let kind = required(&input["kind"], "body.input")?;
-        let state = render(&input["state"], &format!("body.input.{kind}.state"), false)?;
+        let path = format!("body.input.{kind}.state");
+        let state = render(
+            input.get("state").ok_or_else(|| invalid(&path))?,
+            &path,
+            false,
+        )?;
         let ttl = range(&r["ttl_seconds"], 1, 86400, "body.ttl_seconds")?;
         let persistence = match r.get("persistence") {
             None => "memory",
